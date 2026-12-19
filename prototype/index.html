@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>雨中倒影 · 原型 v0.2</title>
+<title>雨中倒影 · 原型 v0.3</title>
 <style>
   html, body { margin: 0; height: 100%; background: #05050a; color: #8d93b8;
     font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -36,7 +36,7 @@
     <div id="wx"></div>
     <div id="start" class="ov">
       <h1>雨中倒影</h1>
-      <p>原型 v0.2 · 第一夜</p>
+      <p>原型 v0.3 · 第一夜</p>
       <p style="margin-top:18px">点击或按任意键开始（建议戴耳机）</p>
     </div>
     <div id="end" class="ov">
@@ -47,9 +47,9 @@
   </div>
   <div id="help">
     <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> 走动　
+    拖动鼠标 或 <kbd>Q</kbd><kbd>E</kbd><kbd>Z</kbd><kbd>X</kbd> 换个角度看　
     <kbd>空格</kbd> 走进水坑 / 回到现实　
-    <kbd>E</kbd> 拨动水面　
-    按住 <kbd>Shift</kbd> 等待　
+    <kbd>F</kbd> 拨动水面 / 踢开　
     <kbd>M</kbd> 声音　
     <kbd>R</kbd> 重来
   </div>
@@ -143,7 +143,7 @@ const MESH_FS = `#version 300 es
 precision highp float;
 in vec3 vCol; in vec2 vUv; in float vKind; in vec3 vW;
 uniform sampler2D uWater; uniform sampler2D uRipple;
-uniform vec4 uGround; uniform float uVivid; uniform float uTime;
+uniform vec4 uGround; uniform float uVivid; uniform float uTime; uniform float uCone; uniform vec3 uEye0;
 uniform vec3 uCam; uniform vec3 uFog; uniform vec2 uFogR;
 uniform vec4 uLamps[8]; uniform vec3 uLampC[8];
 out vec4 o;
@@ -197,6 +197,19 @@ void main() {
   vec2 g = (vW.xz - uGround.xy) / uGround.zw;
   float wf = texture(uWater, g).r;
   vec3 c;
+  // 走进水坑后，倒影世界里只剩下走进来那一刻、从水坑里看得见的部分
+  if (uCone > 0.5 && vKind < 2.5) {
+    if (vKind > 1.5) {
+      if (wf >= 0.5) discard;
+      float e = smoothstep(0.3, 0.5, wf);
+      o = vec4(vec3(0.03, 0.018, 0.06) + vec3(0.5, 0.7, 1.0) * e * e * 0.8, 1.0); return;
+    }
+    float t = uEye0.y / (uEye0.y - min(vW.y, 0.0));
+    vec3 X = uEye0 + t * (vW - uEye0);
+    float vf = texture(uWater, (X.xz - uGround.xy) / uGround.zw).r;
+    if (vf < 0.4) discard;
+    if (vf < 0.5) { o = vec4(vec3(0.6, 0.8, 1.0) * (0.55 + 0.45 * h(floor(vW.xz * 6.0 + vW.y * 4.0) + floor(uTime * 8.0))), 1.0); return; }
+  }
   if (vKind > 2.5) {                                  // 水面：只在水坑里出现
     if (wf < 0.5) discard;
     float rp = texture(uRipple, g).r;
@@ -216,7 +229,7 @@ layout(location=0) in vec2 aP; out vec2 vN;
 void main() { vN = aP; gl_Position = vec4(aP, 0.999, 1.0); }`;
 const SKY_FS = `#version 300 es
 precision highp float;
-in vec2 vN; uniform mat4 uInv; uniform vec3 uCam; uniform float uTime; uniform vec3 uMoon; out vec4 o;
+in vec2 vN; uniform mat4 uInv; uniform vec3 uCam; uniform float uTime; uniform vec3 uMoon; uniform float uDim; out vec4 o;
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void main() {
   vec4 p = uInv * vec4(vN, 1.0, 1.0);
@@ -233,7 +246,7 @@ void main() {
     float s = h(floor(vec2(atan(r.z, r.x) * 90.0, r.y * 160.0)));
     if (s > 0.993 && r.y > 0.05) c += vec3(0.85, 0.8, 0.95) * (0.55 + 0.45 * sin(uTime * 2.0 + s * 400.0));
   }
-  o = vec4(c, 1.0);
+  o = vec4(c * uDim, 1.0);
 }`;
 
 const GLOW_VS = `#version 300 es
@@ -356,6 +369,26 @@ const LAMPS = [
   { x: 19, z: -5.5, dir: 1, c: [1, .82, .52] }, { x: -2, z: 4.6, dir: -1, c: [1, .75, .45] },
   { x: -29, z: -5.5, dir: 1, c: [.75, .9, 1] }, { x: 30, z: 4.6, dir: -1, c: [1, .75, .45] },
 ];
+// 只存在于倒影里、可以走上去的东西（高度是倒影世界里的高度）
+const SURF = [
+  // 第一处：公交站前的水坑上方，一道楼梯通向小猫所在的平台
+  { x0: -18.8, x1: -14, z0: -3.3, z1: -2.3, h0: 0, h1: 6, ax: 'x' },
+  { x0: -14, x1: -12, z0: -3.6, z1: -2.0, h: 6 },
+  // 第二处：马路上空的灯笼桥
+  { x0: -1.6, x1: 1.5, z0: -0.9, z1: 0.1, h0: 0, h1: 5, ax: 'x' },
+  { x0: 1.5, x1: 2.5, z0: -2.5, z1: 0.1, h: 5 },
+  { x0: 2.5, x1: 9, z0: -2.5, z1: -1.5, h: 5 },
+  { x0: 9, x1: 10.6, z0: -2.8, z1: -1.2, h: 5 },
+];
+function surfH(s, x, z) {
+  if (x < s.x0 || x > s.x1 || z < s.z0 || z > s.z1) return null;
+  if (s.h !== undefined) return s.h;
+  const u = s.ax === 'x' ? (x - s.x0) / (s.x1 - s.x0) : (z - s.z0) / (s.z1 - s.z0);
+  return s.h0 + (s.h1 - s.h0) * u;
+}
+const CAT_WP = [{ x: -12.8, z: -2.8, h: 6 }, { x: 9.9, z: -2.0, h: 5 }];
+const LEAF_X = 7.2, LEAF_Z = -8.4;   // 落水管口堵着的一堆落叶
+
 const LAMP_U = new Float32Array(32), LAMP_C = new Float32Array(24);
 { const pools = LAMPS.map(L => [L.x, L.z + 1.2 * L.dir, 1, L.c]);
   pools.push([-16.8, -7.4, 0.8, [.75, .88, 1]], [1.55, -7.2, 0.9, [.55, .95, 1]]);
@@ -415,9 +448,39 @@ function buildWorld(viv) {
   { const rc = viv ? [0.5, 0.42, 0.85] : [0.16, 0.17, 0.24];
     for (let x = -72; x <= 72; x += 1.6) B.box(x - 0.05, 0, 6.25, x + 0.05, 1.0, 6.35, rc);
     B.box(-72, 0.95, 6.26, 72, 1.03, 6.34, rc); B.box(-72, 0.5, 6.27, 72, 0.55, 6.33, rc); }
+  // 落水管
+  { const pc = viv ? [0.38, 0.32, 0.62] : [0.15, 0.16, 0.22];
+    B.box(7.05, 0.35, -9.0, 7.35, 9, -8.7, pc);
+    B.box(7.05, 0.15, -9.0, 7.35, 0.4, -8.3, pc, { bottom: true }); }
+  if (viv) {   // 只存在于倒影里的楼梯、平台和灯笼桥
+    const sc = [0.92, 0.8, 1.0], ss = [0.5, 0.42, 0.82], o = { top: sc, side: mulc(ss, 0.8), bottom: true };
+    for (const sf of SURF) {
+      if (sf.h !== undefined) {
+        B.box(sf.x0, sf.h - 0.3, sf.z0, sf.x1, sf.h, sf.z1, ss, o);
+        for (let x = sf.x0; x <= sf.x1 + 0.01; x += Math.max(1, (sf.x1 - sf.x0) / Math.round((sf.x1 - sf.x0) / 1.6))) for (const z of [sf.z0, sf.z1]) {
+          B.box(x - 0.04, sf.h, z - 0.04, x + 0.04, sf.h + 0.55, z + 0.04, ss);
+          glow(x, sf.h + 0.65, z, 1.0, (x * 7 | 0) % 2 ? [1, 0.55, 0.35] : [1, 0.8, 0.4], 0.75);
+        }
+      } else {
+        const n = Math.ceil((sf.h1 - sf.h0) / 0.4);
+        for (let i = 0; i < n; i++) {
+          const u0 = i / n, u1 = (i + 1) / n, top = sf.h0 + (sf.h1 - sf.h0) * u1;
+          B.box(sf.x0 + (sf.x1 - sf.x0) * u0, top - 0.22, sf.z0, sf.x0 + (sf.x1 - sf.x0) * u1, top, sf.z1, ss, o);
+          if (i % 3 === 2) glow(sf.x0 + (sf.x1 - sf.x0) * u1, top + 0.3, sf.z0, 0.8, [0.7, 0.9, 1], 0.6);
+        }
+      }
+    }
+  }
   return { mesh: makeVAO(new Float32Array(B.a), MESH_ATTR, 9), glows: G };
 }
 const REAL = buildWorld(false), REF = buildWorld(true);
+let LEAVES;
+{ const b = Builder(), r = rng(5);
+  for (let i = 0; i < 16; i++) {
+    const x = LEAF_X - 0.6 + r() * 1.2, z = LEAF_Z - 0.3 + r() * 0.7, w = 0.12 + r() * 0.12;
+    b.box(x - w, 0, z - w * 0.7, x + w, 0.08 + r() * 0.2, z + w * 0.7, mixc([0.5, 0.28, 0.1], [0.85, 0.55, 0.15], r()));
+  }
+  LEAVES = makeVAO(new Float32Array(b.a), MESH_ATTR, 9); }
 
 // 地面和水面
 let GROUND, WATER;
@@ -469,14 +532,14 @@ const rctx = RCV.getContext('2d');
 const waterTex = makeTex(), rippleTex = makeTex();
 
 const PUD = [
-  { x: -18, z: -3.2, b: 2.3, m: 4.6 }, { x: -11, z: 0.2, b: 1.8, m: 4.6 }, { x: -4, z: -2.4, b: 2.5, m: 4.8 },
-  { x: 3, z: 0.8, b: 1.7, m: 4.6 }, { x: 10, z: -1.6, b: 2.6, m: 4.8 }, { x: 17.5, z: 2.2, b: 1.8, m: 4.5 },
-  { x: 24, z: 6.6, b: 1.8, m: 3.8 },
+  { x: -18, z: -2.8, b: 1.8 }, { x: -9, z: 1.0, b: 1.4 }, { x: 0, z: -1.2, b: 2.0 },
+  { x: 5.6, z: -2.4, b: 1.0, grow: 3.8 },          // 落水管通了以后会变大，和旁边的水坑连在一起
+  { x: 14, z: 1.2, b: 1.6 }, { x: 21, z: -2.2, b: 1.5 }, { x: 27, z: 2.6, b: 1.3 },
 ];
+for (let i = 0; i < 6; i++) PUD.push({ x: 7.2 - i * 0.28, z: -8.2 + i * 0.95, b: 0, grow: 0.5, rill: true });   // 流过人行道的细水
 { const r = rng(31);
   for (const p of PUD) { p.subs = [{ dx: 0, dz: 0, k: 1 }];
-    for (let i = 0; i < 3; i++) p.subs.push({ dx: (r() - 0.5) * 1.1, dz: (r() - 0.5) * 0.7, k: 0.55 + r() * 0.3 }); } }
-const CAT_WPS = [1, 2, 4, 6];    // 小猫依次停留的水坑，最后一个在栏杆外
+    if (!p.rill) for (let i = 0; i < 3; i++) p.subs.push({ dx: (r() - 0.5) * 0.9, dz: (r() - 0.5) * 0.6, k: 0.55 + r() * 0.3 }); } }
 
 let puddles = [], WD = null;
 function drawWater() {
@@ -564,10 +627,8 @@ function sMeow(pan) {
 // ---------------------------------------------------------------------------
 // 状态
 // ---------------------------------------------------------------------------
-const SCHED = [['light', 18], ['heavy', 14], ['light', 34]];   // 小雨 → 大雨 → 小雨 → 大雨 ...
-const WX_NAME = { light: '小雨', heavy: '大雨' };
 const FOG_REAL = { c: [0.035, 0.04, 0.07], r: [34, 90] }, FOG_REF = { c: [0.16, 0.08, 0.26], r: [38, 120] };
-const CAM_H = 17, CAM_D = 19;   // 镜头高度与距离
+const CAM_R = 24, PITCH0 = 0.73, PITCH_MIN = 0.42, PITCH_MAX = 1.45;   // 镜头距离与俯仰角
 const BLOOM_C = [[1, .45, .75], [.45, .95, 1], [1, .85, .45], [.75, .6, 1]];
 const S = {}, P = {}, CAT = {}, keys = {};
 let rings = [], started = false;
@@ -578,12 +639,12 @@ const sp = { x: new Float32Array(NSPARK), y: new Float32Array(NSPARK), z: new Fl
 const endEl = document.getElementById('end'), flashEl = document.getElementById('flash'), wxEl = document.getElementById('wx');
 
 function reset() {
-  Object.assign(S, { time: 0, frame: 0, wi: 0, wt: 0, rain: 0.3, weather: 'light', scale: 1, touch: 0, theta: 0,
-    tx: -19, tz: -7.7, camR: [1, 0], camF: [0, -1] });
+  Object.assign(S, { time: 0, frame: 0, rain: 0.3, scale: 1, touch: 0, theta: 0, yaw: 0, pitch: PITCH0, kicked: false, gush: 0,
+    tx: -19, tz: -7.7, ty: 0, camR: [1, 0], camF: [0, -1] });
   puddles = PUD.map(p => ({ ...p, r: p.b }));
-  Object.assign(P, { x: -19, z: -7.7, face: 0, walk: 0, mode: 'real', t: 0, d: 0 });
-  const c0 = PUD[CAT_WPS[0]];
-  Object.assign(CAT, { wp: 0, x: c0.x, z: c0.z, face: 0, state: 'sit', t: 0, meow: 6, startle: false });
+  Object.assign(P, { x: -19, z: -7.7, h: 0, face: 0, walk: 0, mode: 'real', t: 0, d: 0, E0: null, ex: 0, ez: 0, back: false });
+  const c0 = CAT_WP[0];
+  Object.assign(CAT, { wp: 0, x: c0.x, z: c0.z, h: c0.h, face: 0, state: 'sit', t: 0, meow: 6 });
   rings = [];
   sp.life.fill(0); sp.age.fill(1);
   for (let i = 0; i < NDROP; i++) { drops[i * 3] = -19 + (Math.random() - 0.5) * 52; drops[i * 3 + 1] = Math.random() * 16; drops[i * 3 + 2] = -15 + Math.random() * 23.5; }
@@ -595,7 +656,20 @@ function reset() {
 // ---------------------------------------------------------------------------
 // 动作
 // ---------------------------------------------------------------------------
-const canEnter = () => P.mode === 'real' && S.rain < 0.6 && fieldAt(P.x, P.z) >= 0.55;
+const canEnter = () => P.mode === 'real' && fieldAt(P.x, P.z) >= 0.55;
+function seen(x, h, z) {   // 走进水坑那一刻，倒影世界里高度 h 处的这个点，有没有出现在水坑里
+  const E = P.E0; if (!E || h <= 0) return fieldAt(x, z) >= 0.5;
+  const t = E[1] / (E[1] + h);
+  return fieldAt(E[0] + t * (x - E[0]), E[2] + t * (z - E[2])) >= 0.5;
+}
+function walkH(x, z, hc) {   // (x, z) 处离当前高度最近、并且看得见的落脚点
+  const c = [];
+  if (fieldAt(x, z) >= 0.5) c.push(0);
+  for (const sf of SURF) { const h = surfH(sf, x, z); if (h !== null) c.push(h); }
+  let best = null;
+  for (const h of c) if (Math.abs(h - hc) <= 0.7 && seen(x, h, z) && (best === null || h > best)) best = h;   // 像真的楼梯一样，踩上去就往上走
+  return best;
+}
 function addRing(x, z, r0, r1, life, w, delay = 0, big = false) { rings.push({ x, z, r0, r1, life, w, delay, age: 0, big }); }
 function bloom(x, z, n, big) {
   const col = BLOOM_C[Math.random() * BLOOM_C.length | 0];
@@ -612,6 +686,7 @@ function tryEnter() {
   if (P.mode !== 'real') return;
   if (canEnter()) {
     P.mode = 'sinking'; P.t = 0; sPlop();
+    P.E0 = S.eye.slice(); P.ex = P.x; P.ez = P.z;   // 世界定格在此刻的视角
     for (let i = 0; i < 3; i++) addRing(P.x, P.z, 0.2, 5, 1.8, 0.9, i * 0.18, true);
   } else if (fieldAt(P.x, P.z) >= 0.5) {     // 雨太大，水面是碎的，只溅起一脚水
     sSplash();
@@ -620,8 +695,16 @@ function tryEnter() {
 }
 function exitInside() {
   if (P.mode !== 'inside') return;
-  P.mode = 'unflipping'; P.t = 0; sDrip();
+  P.mode = 'unflipping'; P.t = 0; P.back = false; sDrip();
   addRing(P.x, P.z, 0.2, 4, 1.5, 0.8, 0, true);
+}
+function interact() {
+  if (P.mode === 'real' && !S.kicked && Math.hypot(P.x - LEAF_X, P.z - LEAF_Z) < 1.8) {   // 踢开落叶，落水管里的水流出来
+    S.kicked = true; sSplash(); setTimeout(sSplash, 180); tone('sine', 300, 140, 0.8, 0.12);
+    for (let i = 0; i < 5; i++) addRing(LEAF_X - 0.1, LEAF_Z + 0.2, 0.1, 1.2, 0.7, 0.8, i * 0.12);
+    return;
+  }
+  touchWater();
 }
 function touchWater() {
   if (P.mode === 'inside') {
@@ -633,28 +716,20 @@ function touchWater() {
   const group = connectedPuddles(P.x, P.z);
   for (const p of group) { const d = Math.hypot(p.x - P.x, p.z - P.z); if (d > 1.5) addRing(p.x, p.z, 0.2, 5, 2, 0.9, d / 9, true); }
   S.touch = 1; sDrip(); setTimeout(sDrip, 260);
-  const cp = PUD[CAT_WPS[CAT.wp]];
-  if (CAT.state === 'sit' && group.some(p => p.x === cp.x && p.z === cp.z)) CAT.startle = true;   // 惊动小猫
 }
 
 // ---------------------------------------------------------------------------
 // 更新
 // ---------------------------------------------------------------------------
 function update(rdt) {
-  const waiting = keys.ShiftLeft || keys.ShiftRight;
+  const waiting = false;
   S.scale += ((waiting ? 4 : 1) - S.scale) * Math.min(1, rdt * 5);
   const dt = rdt * S.scale;
   S.time += rdt; S.frame++;
 
-  // 天气与水坑
-  S.wt += dt;
-  if (S.wt > SCHED[S.wi][1]) { S.wt = 0; S.wi = S.wi + 1 >= SCHED.length ? 1 : S.wi + 1; }
-  S.weather = SCHED[S.wi][0];
-  S.rain += ((S.weather === 'heavy' ? 1 : 0.3) - S.rain) * Math.min(1, dt * 0.7);
-  for (const p of puddles) {
-    if (S.rain > 0.65) p.r = Math.min(p.m, p.r + 0.32 * dt * S.rain);   // 大雨：水坑变大、连成一片
-    else p.r = Math.max(p.b, p.r - 0.06 * dt);                         // 小雨：慢慢缩回去
-  }
+  // 水坑：一直是小雨，不用等。落水管通了以后，水会流过来
+  for (const p of puddles) { const tg = S.kicked && p.grow !== undefined ? p.grow : p.b; p.r += clamp(tg - p.r, -0.9 * dt, 0.9 * dt); }
+  if (S.kicked) { S.gush += dt; if (S.gush > 0.12) { S.gush = 0; addRing(7.15 + (Math.random() - 0.5) * 0.3, -8.25, 0.05, 0.6, 0.4, 0.8); } }
   if (S.frame % 2 === 0) drawWater();
   if (S.frame % 4 === 0) readWater();
   S.touch = Math.max(0, S.touch - rdt * 0.7);
@@ -669,9 +744,9 @@ function update(rdt) {
     const spd = P.mode === 'real' && S.rain > 0.65 && !sheltered ? 2.8 : 4.2;
     const nx = P.x + mx * spd * rdt, nz = P.z + mz * spd * rdt;
     if (P.mode === 'real') { P.x = clamp(nx, -36, 34); P.z = clamp(nz, -8.4, 5.9); }
-    else {   // 倒影世界的边界就是水坑的形状
-      if (fieldAt(nx, P.z) >= 0.5) P.x = nx;
-      if (fieldAt(P.x, nz) >= 0.5) P.z = nz;
+    else {   // 只能走在走进来那一刻看得见的地方
+      let h = walkH(nx, P.z, P.h); if (h !== null) { P.x = nx; P.h = h; }
+      h = walkH(P.x, nz, P.h); if (h !== null) { P.z = nz; P.h = h; }
     }
     P.face = Math.atan2(mx, mz); P.walk += rdt * 9;
   } else P.walk = 0;
@@ -682,28 +757,33 @@ function update(rdt) {
     case 'flipping': P.t += rdt; S.theta = Math.PI * ease(Math.min(1, P.t / 1.6));
       if (P.t >= 1.6) { P.mode = 'inside'; P.t = 0; S.theta = Math.PI; } break;
     case 'inside': P.t += rdt;
-      if (fieldAt(P.x, P.z) < 0.5) exitInside();                       // 水坑干了，被送回现实
-      if (CAT.wp === CAT_WPS.length - 1 && CAT.state === 'sit' && Math.hypot(P.x - CAT.x, P.z - CAT.z) < 1.8) {
+      if (walkH(P.x, P.z, P.h) === null) exitInside();                // 脚下的世界消失了，被送回现实
+      if (CAT.wp === CAT_WP.length - 1 && CAT.state === 'sit' && Math.hypot(P.x - CAT.x, P.z - CAT.z) < 1.8 && Math.abs(P.h - CAT.h) < 0.8) {
         P.mode = 'end'; P.t = 0; sMeow(0); tone('sine', 660, 990, 1.6, 0.08); }
       break;
     case 'unflipping': P.t += rdt; S.theta = Math.PI * (1 - ease(Math.min(1, P.t / 1.4)));
-      if (P.t >= 1.4) { P.mode = 'rising'; P.t = 0; S.theta = 0; P.x = clamp(P.x, -36, 34); P.z = clamp(P.z, -8.4, 5.9); } break;
-    case 'rising': P.t += rdt; P.d = Math.max(0, 1.9 - P.t * 3.8); if (P.d <= 0) { P.mode = 'real'; P.d = 0; } break;
+      if (!P.back && S.theta < Math.PI / 2) {   // 翻到一半时，回到当初走进来的那个水坑
+        P.back = true; P.x = P.ex; P.z = P.ez; P.h = 0; S.tx = P.x; S.tz = P.z; S.ty = 0; }
+      if (P.t >= 1.4) { P.mode = 'rising'; P.t = 0; S.theta = 0; } break;
+    case 'rising': P.t += rdt; P.d = Math.max(0, 1.9 - P.t * 3.8); if (P.d <= 0) { P.mode = 'real'; P.d = 0; P.E0 = null; } break;
     case 'end': P.t += rdt; if (P.t > 1.5) endEl.style.opacity = 1; break;
   }
 
-  // 镜头：绕着水面翻转
+  // 镜头：可以绕着角色转、俯仰；走进水坑时绕着水面翻转
+  if (P.mode === 'real' || P.mode === 'inside') {
+    S.yaw += ((keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0)) * 1.6 * rdt;
+    S.pitch = clamp(S.pitch + ((keys.KeyX ? 1 : 0) - (keys.KeyZ ? 1 : 0)) * 0.9 * rdt, PITCH_MIN, PITCH_MAX);
+  }
   const k = Math.min(1, rdt * 3);
-  S.tx += (P.x - S.tx) * k; S.tz += (P.z - S.tz) * k;
-  const th = S.theta, s = Math.sin(th), c = Math.cos(th);
-  const tgt = [clamp(S.tx, -30, 30), 1.0 * c, S.tz - 2.5];
-  S.eye = [tgt[0] - CAM_H * s, tgt[1] + CAM_H * c, tgt[2] + CAM_D];
-  S.view = m4.look(S.eye, tgt, [-s, c, 0]);
+  S.tx += (P.x - S.tx) * k; S.tz += (P.z - S.tz) * k; S.ty += (P.h - S.ty) * k;
+  const th = S.theta, s = Math.sin(th), c = Math.cos(th), sy = Math.sin(S.yaw), cy = Math.cos(S.yaw);
+  const ca = CAM_R * Math.cos(S.pitch), cb = CAM_R * Math.sin(S.pitch);
+  const tgt = [S.tx, (1 + S.ty) * c, S.tz];
+  S.eye = [tgt[0] + ca * sy - cb * s * cy, tgt[1] + cb * c, tgt[2] + ca * cy + cb * s * sy];
+  S.view = m4.look(S.eye, tgt, [-s * cy, c, s * sy]);
   S.VP = m4.mul(m4.persp(38 * Math.PI / 180, W / H, 0.3, 240), S.view);
-  const v = S.view;
-  const rl = Math.hypot(v[0], v[8]), fl = Math.hypot(v[2], v[10]);
-  if (rl > 0.2) S.camR = [v[0] / rl, v[8] / rl];
-  if (fl > 0.2) S.camF = [-v[2] / fl, -v[10] / fl];
+  const flip = c >= 0 ? 1 : -1;
+  S.camR = [cy * flip, -sy * flip]; S.camF = [-sy, -cy];
   flashEl.style.opacity = Math.max(0, 1 - Math.abs(th - Math.PI / 2) / 0.35) * 0.75;
 
   updateCat(rdt);
@@ -719,24 +799,24 @@ function update(rdt) {
     lp.frequency.setTargetAtTime(below ? 650 : 7500, t, 0.25);      // 进入倒影，声音变闷
     master.gain.setTargetAtTime(muted ? 0 : 0.8, t, 0.1);
   }
-  wxEl.textContent = WX_NAME[S.weather] + (S.scale > 1.5 ? '　· 等待中' : '');
+
 }
 
 function updateCat(dt) {
   CAT.t += dt;
-  const last = CAT.wp >= CAT_WPS.length - 1, pan = clamp((CAT.x - P.x) / 20, -1, 1) * (S.eye && S.eye[1] < 0 ? -1 : 1);
+  const pan = clamp((CAT.x - P.x) / 20, -1, 1) * (S.eye && S.eye[1] < 0 ? -1 : 1);
+  const d = Math.hypot(P.x - CAT.x, P.z - CAT.z);
   if (CAT.state === 'sit') {
-    const near = Math.hypot(P.x - CAT.x, P.z - CAT.z) < 3.6;
-    if ((near || CAT.startle) && !last && P.mode !== 'end') { CAT.wp++; CAT.state = 'run'; sMeow(pan); }
-    CAT.startle = false;
+    // 在倒影里走到它身边，它就跑去下一个地方
+    if (P.mode === 'inside' && d < 2 && Math.abs(P.h - CAT.h) < 1 && CAT.wp < CAT_WP.length - 1) { CAT.wp++; CAT.state = 'run'; sMeow(pan); }
     CAT.meow -= dt;
-    if (CAT.meow <= 0) { CAT.meow = 9 + Math.random() * 5; if (Math.hypot(P.x - CAT.x, P.z - CAT.z) > 12 && P.mode !== 'end') sMeow(pan); }
+    if (CAT.meow <= 0) { CAT.meow = 9 + Math.random() * 5; if (d > 8 && P.mode !== 'end') sMeow(pan); }
     const want = Math.atan2(P.x - CAT.x, P.z - CAT.z);
     CAT.face += Math.atan2(Math.sin(want - CAT.face), Math.cos(want - CAT.face)) * Math.min(1, dt * 2);
   } else {
-    const tp = PUD[CAT_WPS[CAT.wp]], dx = tp.x - CAT.x, dz = tp.z - CAT.z, d = Math.hypot(dx, dz), st = 6.5 * dt;
-    if (d <= st) { CAT.x = tp.x; CAT.z = tp.z; CAT.state = 'sit'; }
-    else { CAT.x += dx / d * st; CAT.z += dz / d * st; CAT.face = Math.atan2(dx, dz); }
+    const tp = CAT_WP[CAT.wp], dx = tp.x - CAT.x, dz = tp.z - CAT.z, dh = tp.h - CAT.h, dd = Math.hypot(dx, dz, dh), st = 7 * dt;
+    if (dd <= st) Object.assign(CAT, { x: tp.x, z: tp.z, h: tp.h, state: 'sit' });
+    else { CAT.x += dx / dd * st; CAT.z += dz / dd * st; CAT.h += dh / dd * st; CAT.face = Math.atan2(dx, dz); }
   }
 }
 
@@ -815,6 +895,8 @@ function render() {
   gl.useProgram(PS.p);
   gl.uniformMatrix4fv(PS.u.uInv, false, m4.inv(S.VP)); gl.uniform3fv(PS.u.uCam, S.eye); gl.uniform1f(PS.u.uTime, S.time);
   { const m = [0.25, 0.36, -1], l = Math.hypot(...m); gl.uniform3fv(PS.u.uMoon, m.map(v => v / l)); }
+  const coneOn = !!P.E0;
+  gl.uniform1f(PS.u.uDim, coneOn && !above ? 0.35 : 1);
   gl.bindVertexArray(SKY.v); gl.drawArrays(gl.TRIANGLES, 0, 3);
 
   // 不透明物体
@@ -825,20 +907,28 @@ function render() {
   gl.uniform4fv(PM.u.uLamps, LAMP_U); gl.uniform3fv(PM.u.uLampC, LAMP_C);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, waterTex); gl.uniform1i(PM.u.uWater, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rippleTex); gl.uniform1i(PM.u.uRipple, 1);
+  const cone = on => { gl.uniform1f(PM.u.uCone, on && coneOn ? 1 : 0); gl.uniform3fv(PM.u.uEye0, P.E0 || [0, 10, 0]); };
+  cone(false);
   drawMesh(REAL.mesh, IDENT, wobReal, shatReal, 0, FOG_REAL);
+  if (!S.kicked) drawMesh(LEAVES, IDENT, wobReal, shatReal, 0, FOG_REAL);
+  if (above) drawMesh(GROUND, IDENT, 0, 0, 0, FOG_REAL);
+  cone(true);
   drawMesh(REF.mesh, MIRROR, wobRef, shatRef, 1, FOG_REF);
-  if (above) drawMesh(GROUND, IDENT, 0, 0, 0, FOG_REAL); else drawMesh(GROUND, MIRROR, 0, 0, 1, FOG_REF);
+  if (!S.kicked) drawMesh(LEAVES, MIRROR, wobRef, shatRef, 1, FOG_REF);
+  if (!above) drawMesh(GROUND, MIRROR, 0, 0, 1, FOG_REF);
 
   // 角色：现实中站在地面上，倒影里倒挂在水面下方
   const insideBody = P.mode === 'inside' || P.mode === 'end' || ((P.mode === 'flipping' || P.mode === 'unflipping') && S.theta > Math.PI / 2);
-  if (insideBody) drawAvatar(AV_IN, P.x, 0, P.z, P.face, -1, P.walk, 0, 1, FOG_REF);
+  cone(false);
+  if (insideBody) drawAvatar(AV_IN, P.x, -P.h, P.z, P.face, -1, P.walk, 0, 1, FOG_REF);
   else {
     drawAvatar(AV_REAL, P.x, -P.d, P.z, P.face, 1, P.walk, 0, 0, FOG_REAL);
     if (P.d === 0) drawAvatar(AV_REAL, P.x, 0, P.z, P.face, -1, P.walk, wobRef, 0, FOG_REF);   // 水里的你的倒影
   }
+  cone(true);
   // 小猫只存在于倒影世界
   { const hop = CAT.state === 'run' ? Math.abs(Math.sin(CAT.t * 14)) * 0.18 : 0;
-    const M = m4.mul(m4.mul(m4.T(CAT.x, 0, CAT.z), MIRROR), m4.mul(m4.RY(CAT.face), m4.T(0, hop, 0)));
+    const M = m4.mul(m4.mul(m4.T(CAT.x, 0, CAT.z), MIRROR), m4.mul(m4.RY(CAT.face), m4.T(0, hop + CAT.h, 0)));
     drawMesh(CAT_MESH, M, wobRef * 0.3, 0, 1, FOG_REF); }
 
   // 叠加发光的东西
@@ -847,15 +937,17 @@ function render() {
 
   gn = 0;
   for (const g of REAL.glows) addGlow(g.x + wobX(g.y, wobReal, shatReal), g.y, g.z, g.s, g.c);
-  for (const g of REF.glows) addGlow(g.x + wobX(-g.y, wobRef, shatRef), -g.y, g.z, g.s, g.c);
+  const vis = (x, h, z) => !coneOn || seen(x, h, z);
+  for (const g of REF.glows) if (vis(g.x, g.y, g.z)) addGlow(g.x + wobX(-g.y, wobRef, shatRef), -g.y, g.z, g.s, g.c);
   for (let i = 0; i < 16; i++) {      // 倒影里漂浮的灯笼
     const x = -22 + i * 3.2, z = -1 + 2.2 * Math.sin(i * 0.9), y = 5.2 + 0.6 * Math.sin(i * 1.7) + Math.sin(S.time * 1.2 + i) * 0.15;
     const c = i % 2 ? [1, 0.5, 0.3] : [1, 0.78, 0.35], wx = x + wobX(-y, wobRef, shatRef);
-    addGlow(wx, -y, z, 1.7, mulc(c, 0.7)); addGlow(wx, -y, z, 0.45, mulc(c, 1.2));
+    if (vis(x, y, z)) { addGlow(wx, -y, z, 1.7, mulc(c, 0.7)); addGlow(wx, -y, z, 0.45, mulc(c, 1.2)); }
   }
-  addGlow(CAT.x, -0.4, CAT.z, 1.6, [0.9, 0.75, 0.4]);
-  if (P.mode === 'end') addGlow(CAT.x, -0.6, CAT.z, 2 + P.t * 3, mulc([1, 0.9, 0.7], Math.min(0.8, P.t * 0.4)));
-  if (insideBody) addGlow(P.x, -1, P.z, 1.8, [0.35, 0.42, 0.9]);
+  if (vis(CAT.x, CAT.h + 0.4, CAT.z)) addGlow(CAT.x, -0.4 - CAT.h, CAT.z, 1.6, [0.9, 0.75, 0.4]);
+  if (P.mode === 'end') addGlow(CAT.x, -0.6 - CAT.h, CAT.z, 2 + P.t * 3, mulc([1, 0.9, 0.7], Math.min(0.8, P.t * 0.4)));
+  if (insideBody) addGlow(P.x, -1 - P.h, P.z, 1.8, [0.35, 0.42, 0.9]);
+  if (P.mode === 'real' && !S.kicked && Math.hypot(P.x - LEAF_X, P.z - LEAF_Z) < 1.8) addGlow(LEAF_X, 0.3, LEAF_Z, 0.8, mulc([1, 0.8, 0.5], 0.25 + 0.15 * Math.sin(S.time * 4)));
   if (canEnter()) addGlow(P.x, 0.05, P.z, 0.9 + 0.15 * Math.sin(S.time * 4), mulc([0.8, 0.9, 1], 0.35 + 0.2 * Math.sin(S.time * 4)));
   gl.useProgram(PG.p); gl.uniformMatrix4fv(PG.u.uVP, false, S.VP); gl.uniform3fv(PG.u.uCam, S.eye);
   gl.bindBuffer(gl.ARRAY_BUFFER, GLOWVAO.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, GLOWBUF.subarray(0, gn * 48));
@@ -899,13 +991,26 @@ window.addEventListener('keydown', e => {
   keys[e.code] = true;
   if (e.repeat) return;
   if (e.code === 'Space') { if (P.mode === 'real') tryEnter(); else if (P.mode === 'inside') exitInside(); }
-  if (e.code === 'KeyE') touchWater();
+  if (e.code === 'KeyF') interact();
   if (e.code === 'KeyM') muted = !muted;
   if (e.code === 'KeyR') reset();
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
 window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 document.getElementById('start').addEventListener('click', begin);
+// 拖动鼠标换个角度看
+let drag = null;
+const camFree = () => P.mode === 'real' || P.mode === 'inside';
+cv.addEventListener('pointerdown', e => { begin(); drag = [e.clientX, e.clientY]; });
+window.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag[0], dy = e.clientY - drag[1]; drag = [e.clientX, e.clientY];
+  if (!camFree()) return;
+  S.yaw -= dx * 0.008 * (Math.cos(S.theta) >= 0 ? 1 : -1);
+  S.pitch = clamp(S.pitch + dy * 0.006, PITCH_MIN, PITCH_MAX);
+});
+window.addEventListener('pointerup', () => { drag = null; });
+cv.addEventListener('wheel', e => { e.preventDefault(); if (camFree()) S.pitch = clamp(S.pitch + e.deltaY * 0.0015, PITCH_MIN, PITCH_MAX); }, { passive: false });
 
 reset();
 let last = performance.now();
@@ -918,7 +1023,7 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // 供调试和测试使用
-window.__game = { S, P, CAT, get puddles() { return puddles; }, update, render, reset, begin, tryEnter, exitInside, touchWater, keys, fieldAt };
+window.__game = { S, P, CAT, get puddles() { return puddles; }, update, render, reset, begin, tryEnter, exitInside, touchWater, interact, keys, fieldAt, seen, walkH, SURF };
 </script>
 </body>
 </html>
