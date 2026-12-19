@@ -1,0 +1,806 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>雨中倒影 · 原型 v0.1</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05050a; color: #8d93b8;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #wrap { display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-height: 100%; gap: 12px; padding: 12px; box-sizing: border-box; }
+  #stage { position: relative; width: min(96vw, calc((100vh - 90px) * 16 / 9)); aspect-ratio: 16 / 9; }
+  canvas { width: 100%; height: 100%; display: block; background: #000;
+    image-rendering: pixelated; image-rendering: crisp-edges; }
+  #wx { position: absolute; top: 10px; left: 12px; font-size: 12px; letter-spacing: 3px; opacity: .5; color: #c8cff0; }
+  .ov { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    color: #eef; text-align: center; transition: opacity 2.5s; }
+  .ov h1 { font-weight: 300; letter-spacing: 12px; margin: 0 0 10px; font-size: clamp(22px, 4vw, 40px); }
+  .ov p { margin: 4px; opacity: .75; letter-spacing: 2px; font-size: clamp(12px, 1.5vw, 15px); }
+  #start { background: rgba(4, 4, 12, .72); cursor: pointer; }
+  #end { opacity: 0; pointer-events: none; background: radial-gradient(circle, rgba(255,236,200,.12), rgba(10,6,30,.55)); }
+  #help { font-size: 13px; opacity: .75; text-align: center; line-height: 1.9; }
+  kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin: 0 2px; border: 1px solid #3a3f60;
+    border-radius: 4px; background: #12142a; color: #cdd3f5; font-family: inherit; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="c"></canvas>
+    <div id="wx"></div>
+    <div id="start" class="ov">
+      <h1>雨中倒影</h1>
+      <p>原型 v0.1 · 第一夜</p>
+      <p style="margin-top:18px">点击或按任意键开始（建议戴耳机）</p>
+    </div>
+    <div id="end" class="ov">
+      <h1>第一夜</h1>
+      <p>雨还会再下。</p>
+      <p style="margin-top:18px;opacity:.5">按 R 重新开始</p>
+    </div>
+  </div>
+  <div id="help">
+    <kbd>←</kbd><kbd>→</kbd> 走动　
+    按住 <kbd>空格</kbd> 等待　
+    <kbd>E</kbd> 拨动水面　
+    <kbd>↓</kbd> 走进水坑　
+    <kbd>↑</kbd> 回到现实　
+    <kbd>M</kbd> 声音　
+    <kbd>R</kbd> 重来
+  </div>
+</div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------------------
+// 基本常量
+// ---------------------------------------------------------------------------
+const W = 320, H = 180;          // 内部像素分辨率
+const M = 64;                    // 倒影缓冲左右多留的边距（用于视角偏移）
+const K = 0.3;                   // 视角偏移强度：站的位置不同，倒影里映出的内容不同
+const WORLD = 1000;              // 世界宽度
+const GROUND = 120;              // 楼房底部
+const BACK = 140;                // 人行道后沿
+const FEET = 150;                // 角色脚底
+const YP = 157;                  // 水坑中心线
+const RAIL = 804, CANAL0 = 808, CANAL1 = 880;  // 栏杆、河道
+const SHELTER = [66, 154];       // 雨棚范围
+const WAYPOINTS = [262, 405, 548, 692, 930];   // 小猫停留的位置，最后一个在河对岸
+const LO = 60;                   // 远景图层的起始偏移
+const NEON = ['#ff4fa3', '#4ff0ff', '#b07bff', '#ffc94f', '#ff6a5a'];
+const LIGHTS = [
+  { x: 137, col: '#cfe6ff' }, { x: 305, col: '#ffd890' }, { x: 448, col: '#a8f0ff' },
+  { x: 615, col: '#ffd890' }, { x: 926, col: '#ffc070' },
+];
+
+const cv = document.getElementById('c');
+cv.width = W; cv.height = H;
+const ctx = cv.getContext('2d');
+function mk(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d'); x.imageSmoothingEnabled = false; return [c, x]; }
+ctx.imageSmoothingEnabled = false;
+const [R, rc] = mk(W + 2 * M, H);   // 倒影世界的画面（现实中只通过水坑看到）
+const [A, ac] = mk(W, H);           // 现实画面（在倒影里低头时看到）
+const [T, tc] = mk(W, H);           // 颤动后处理
+
+// ---------------------------------------------------------------------------
+// 工具
+// ---------------------------------------------------------------------------
+function rng(seed) { return function () { seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+  let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+  return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function hexA(h, a) { const n = parseInt(h.slice(1), 16); return `rgba(${n >> 16},${n >> 8 & 255},${n & 255},${a})`; }
+function glow(c, x, y, r, col, a) {
+  if (a <= 0) return;
+  const g = c.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, hexA(col, a)); g.addColorStop(1, hexA(col, 0));
+  c.globalCompositeOperation = 'lighter'; c.fillStyle = g; c.fillRect(x - r, y - r, r * 2, r * 2);
+  c.globalCompositeOperation = 'source-over';
+}
+function drawSprite(c, rows, x, y, s, pal, flip) {
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    for (let i = 0; i < row.length; i++) {
+      const col = pal[row[i]]; if (!col) continue;
+      const ix = flip ? row.length - 1 - i : i;
+      c.fillStyle = col; c.fillRect(x + ix * s, y + r * s, s, s);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 城市生成（固定种子，每次都一样）
+// ---------------------------------------------------------------------------
+function genBuildings(x0, x1, minH, maxH, minW, maxW, gap, seed) {
+  const r = rng(seed); const out = []; let x = x0;
+  while (x < x1) {
+    const w = minW + (r() * (maxW - minW) | 0), h = minH + (r() * (maxH - minH) | 0);
+    const wins = [];
+    for (let wy = 4; wy < h - 4; wy += 5) for (let wx = 3; wx < w - 3; wx += 4) wins.push({ x: wx, y: wy, v: r(), c: r() });
+    out.push({ x, w, h, wins, roof: r() });
+    x += w + (r() * gap | 0);
+  }
+  return out;
+}
+const farB = genBuildings(-60, 900, 30, 72, 14, 30, 4, 11);
+const midB = genBuildings(-60, 1120, 45, 100, 20, 40, 22, 23);
+
+function bakeLayer(bs, vivid, kind) {
+  const [c, x] = mk(1300, GROUND);
+  for (const b of bs) {
+    const bx = b.x + LO, by = GROUND - b.h;
+    x.fillStyle = kind === 'far' ? (vivid ? '#1c1446' : '#10122a') : (vivid ? '#26195c' : '#171a33');
+    x.fillRect(bx, by, b.w, b.h);
+    if (vivid && kind === 'mid') { x.fillStyle = '#4a36a0'; x.fillRect(bx, by, b.w, 1); x.fillRect(bx, by, 1, b.h); }
+    if (b.roof < 0.3) { x.fillStyle = x.fillStyle; x.fillRect(bx + (b.w / 2 | 0), by - 6, 1, 6); }
+    const thr = vivid ? (kind === 'far' ? 0.28 : 0.4) : (kind === 'far' ? 0.07 : 0.11);
+    for (const wn of b.wins) {
+      if (wn.v >= thr) continue;
+      let col;
+      if (vivid) col = wn.c < 0.6 ? '#ffc977' : (wn.c < 0.85 ? '#8fe8ff' : '#ff8fd0');
+      else col = kind === 'far' ? '#33304e' : '#4a4464';
+      x.fillStyle = col; x.fillRect(bx + wn.x, by + wn.y, 2, 2);
+      if (vivid && wn.v < thr * 0.45) glow(x, bx + wn.x + 1, by + wn.y + 1, 6, col, 0.28);
+    }
+  }
+  return c;
+}
+const FAR_R = bakeLayer(farB, false, 'far'), FAR_V = bakeLayer(farB, true, 'far');
+const MID_R = bakeLayer(midB, false, 'mid'), MID_V = bakeLayer(midB, true, 'mid');
+
+const signs = [];
+{ const r = rng(99);
+  for (const b of midB) {
+    if (r() > 0.55) continue;
+    const col = NEON[r() * NEON.length | 0], vert = r() < 0.65;
+    if (vert) signs.push({ x: b.x + (r() < 0.5 ? 1 : b.w - 5), y: Math.max(22, GROUND - b.h + 8 + (r() * 20 | 0)), w: 3, h: 12 + (r() * 14 | 0), col, ph: r() * 10, fl: r() < 0.25, vert });
+    else signs.push({ x: b.x + 3, y: Math.max(22, GROUND - b.h + 6 + (r() * 30 | 0)), w: Math.min(b.w - 6, 10 + (r() * 10 | 0)), h: 3, col, ph: r() * 10, fl: r() < 0.25, vert });
+  }
+}
+const STARS = []; { const r = rng(5); for (let i = 0; i < 40; i++) STARS.push({ x: r() * 460, y: 4 + r() * 60 | 0, p: r() * 6 }); }
+
+// ---------------------------------------------------------------------------
+// 精灵
+// ---------------------------------------------------------------------------
+const P_TOP = ["..hhh..", ".hhhhh.", ".hhffe.", ".hhfff.", "..ccc..", ".ccccc.", "ccccccc", "c.ccc.c", ".ccccc.", ".ccccc.", ".ccccc."];
+const P_LEG_A = ["..l.l..", "..l.l..", "..l.l..", "..b.b.."];
+const P_LEG_B = ["..l.l..", ".l...l.", ".l...l.", ".b...b."];
+const PAL_REAL = { h: '#3d4f86', f: '#e6cdb2', e: '#20203a', c: '#2f3a66', l: '#1a1e34', b: '#0e1020' };
+const PAL_IN = { h: '#7d90ff', f: '#ffe6cc', e: '#20203a', c: '#5c6ad8', l: '#3a3a80', b: '#2a2060' };
+const CAT_SIT = ["......#.#", "......###", "#.....#o#", "#....####", ".#######.", ".#######.", "..#...#.."];
+const CAT_RUN = [".........#.#", "##......####", "..#######o#.", "..#######...", "..#.#...#.#."];
+const PAL_CAT = { '#': '#ffe9a8', o: '#7a4b1f' };
+
+// ---------------------------------------------------------------------------
+// 状态
+// ---------------------------------------------------------------------------
+const puddles = [
+  { x: 190, r0: 12, max: 40 }, { x: 262, r0: 20, max: 42 }, { x: 335, r0: 10, max: 40 },
+  { x: 405, r0: 22, max: 44 }, { x: 478, r0: 12, max: 40 }, { x: 548, r0: 21, max: 42 },
+  { x: 620, r0: 11, max: 40 }, { x: 692, r0: 22, max: 42 }, { x: 765, r0: 14, max: 42 },
+];
+const LAST = puddles[puddles.length - 1];
+// 天气循环：小雨 → 大雨 → 小雨 → 雨停 → 大雨 ...
+const SCHED = [['light', 24], ['heavy', 16], ['light', 32], ['stop', 22]];
+const WX_NAME = { light: '小雨', heavy: '大雨', stop: '雨停' };
+
+const S = {}, player = {}, cat = {};
+let drops = [], splashes = [], rings = [], blooms = [];
+const keys = {};
+let started = false;
+
+function reset() {
+  Object.assign(S, { time: 0, wi: 0, wt: 0, rain: 0.28, weather: 'light', scale: 1, touch: 0, camX: 0, flash: 0, gs: [], inG: null });
+  puddles.forEach(p => { p.r = p.r0; });
+  Object.assign(player, { x: 110, dir: 1, walk: 0, mode: 'real', t: 0, sink: 0 });
+  Object.assign(cat, { x: WAYPOINTS[0], wp: 0, state: 'sit', dir: -1, t: 0, startle: false, meowT: 4 });
+  drops = []; splashes = []; rings = []; blooms = [];
+  S.gs = computeGroups();
+  document.getElementById('end').style.opacity = 0;
+}
+
+// ---------------------------------------------------------------------------
+// 水坑与连通
+// ---------------------------------------------------------------------------
+function computeGroups() {
+  const gs = []; let g = null;
+  for (const p of puddles) {
+    p.g = null;
+    if (p.r < 2.5) continue;
+    const a = p.x - p.r, b = p.x + p.r;
+    if (g && a <= g.max + 0.5) { g.max = Math.max(g.max, b); g.ps.push(p); g.hg = Math.max(g.hg, p.r * 0.3); }
+    else { g = { min: a, max: b, ps: [p], hg: p.r * 0.3 }; gs.push(g); }
+    p.g = g;
+  }
+  // 最后一个水坑足够大、碰到河边时，倒影世界里会多出一座桥，通往对岸
+  for (const g of gs) { g.bridge = g.ps.includes(LAST) && LAST.r >= 36; g.wmax = g.bridge ? 975 : g.max; }
+  return gs;
+}
+function groupAt(x) { for (const g of S.gs) if (x >= g.min - 1 && x <= g.wmax + 1) return g; return null; }
+function puddleAt(x, pad) { for (const p of puddles) if (p.r >= 2.5 && Math.abs(x - p.x) < p.r + pad) return p; return null; }
+function inPuddle(wx, y) {
+  for (const p of puddles) {
+    if (p.r < 2.5) continue;
+    const dx = (wx - p.x) / p.r, dy = (y - YP) / (p.r * 0.3);
+    if (dx * dx + dy * dy < 1) return true;
+  }
+  return false;
+}
+function updateWeather(dt) {
+  S.wt += dt;
+  if (S.wt > SCHED[S.wi][1]) { S.wt = 0; S.wi = S.wi + 1 >= SCHED.length ? 1 : S.wi + 1; }
+  S.weather = SCHED[S.wi][0];
+  const target = { heavy: 1, light: 0.28, stop: 0 }[S.weather];
+  S.rain += (target - S.rain) * Math.min(1, dt * 0.8);
+}
+function updatePuddles(dt) {
+  for (const p of puddles) {
+    let dr;
+    if (S.rain > 0.65) dr = 3.2 * S.rain;     // 大雨：水坑迅速变大、连成一片
+    else if (S.rain > 0.08) dr = 0.12;        // 小雨：几乎不变
+    else dr = -2.2;                           // 雨停：慢慢变干
+    p.r = clamp(p.r + dr * dt, 0, p.max);
+  }
+}
+const calm = () => S.rain < 0.6;
+function canEnter() {
+  if (player.mode !== 'real' || !calm()) return false;
+  const p = puddleAt(player.x, 0);
+  return !!p && p.r >= 8 && Math.abs(player.x - p.x) < p.r - 4;
+}
+
+// ---------------------------------------------------------------------------
+// 声音（全部实时合成）
+// ---------------------------------------------------------------------------
+let AC = null, master, lp, rainGain, muted = false;
+function initAudio() {
+  if (AC) return;
+  try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
+  master = AC.createGain(); master.gain.value = 0.8; master.connect(AC.destination);
+  lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 7500; lp.connect(master);
+  const buf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate);
+  const d = buf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const src = AC.createBufferSource(); src.buffer = buf; src.loop = true;
+  const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 500;
+  rainGain = AC.createGain(); rainGain.gain.value = 0;
+  src.connect(hp); hp.connect(rainGain); rainGain.connect(lp); src.start();
+  // 很轻的底噪和弦
+  const pad = AC.createGain(); pad.gain.value = 0.018; pad.connect(lp);
+  for (const f of [110, 164.8, 220.6]) { const o = AC.createOscillator(); o.type = 'sine'; o.frequency.value = f; o.connect(pad); o.start(); }
+  AC.noiseBuf = buf;
+}
+function out(pan) {
+  if (AC.createStereoPanner) { const p = AC.createStereoPanner(); p.pan.value = clamp(pan || 0, -1, 1); p.connect(lp); return p; }
+  return lp;
+}
+function tone(type, f0, f1, dur, vol, pan) {
+  if (!AC || muted) return;
+  const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(out(pan)); o.start(t); o.stop(t + dur + 0.05);
+}
+function noiseBurst(freq, dur, vol) {
+  if (!AC || muted) return;
+  const t = AC.currentTime, s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+  s.buffer = AC.noiseBuf; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 1.2;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f); f.connect(g); g.connect(out(0)); s.start(t, Math.random()); s.stop(t + dur + 0.05);
+}
+const sPlop = () => { tone('sine', 520, 80, 0.45, 0.35); noiseBurst(900, 0.3, 0.25); };
+const sDrip = () => { tone('sine', 1300, 650, 0.18, 0.12); };
+const sSplash = () => { noiseBurst(2200, 0.25, 0.3); };
+function sMeow(pan) {
+  if (!AC || muted) return;
+  const t = AC.currentTime, o = AC.createOscillator(), f = AC.createBiquadFilter(), g = AC.createGain();
+  o.type = 'triangle'; f.type = 'bandpass'; f.frequency.value = 1400; f.Q.value = 1.5;
+  o.frequency.setValueAtTime(620, t); o.frequency.linearRampToValueAtTime(920, t + 0.14); o.frequency.linearRampToValueAtTime(560, t + 0.5);
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.09, t + 0.06); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
+  o.connect(f); f.connect(g); g.connect(out(pan)); o.start(t); o.stop(t + 0.6);
+}
+
+// ---------------------------------------------------------------------------
+// 更新
+// ---------------------------------------------------------------------------
+function startRise() { player.mode = 'rising'; player.t = 0; }
+
+function update(rdt) {
+  const waiting = keys.Space && (player.mode === 'real' || player.mode === 'inside');
+  S.scale += ((waiting ? 4 : 1) - S.scale) * Math.min(1, rdt * 5);
+  const dt = rdt * S.scale;
+  S.time += rdt;
+  updateWeather(dt);
+  updatePuddles(dt);
+  S.gs = computeGroups();
+  S.touch = Math.max(0, S.touch - rdt * 0.8);
+
+  const mv = (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0);
+  const canMove = player.mode === 'real' || player.mode === 'inside';
+  if (canMove && mv) { player.dir = mv; player.walk += rdt * 8; } else player.walk = 0;
+
+  if (player.mode === 'real') {
+    const sheltered = player.x > SHELTER[0] && player.x < SHELTER[1];
+    const sp = S.rain > 0.65 && !sheltered ? 26 : 42;   // 大雨里走得慢
+    player.x = clamp(player.x + mv * sp * rdt, 16, RAIL - 6);
+  } else if (player.mode === 'diving') {
+    player.t += rdt;
+    player.sink = Math.min(16, player.t * 22);
+    S.flash = player.t > 0.6 ? (player.t - 0.6) / 0.45 : 0;
+    if (player.t >= 1.05) { player.mode = 'inside'; player.t = 0; player.sink = 0; S.flash = 1; }
+  } else if (player.mode === 'inside') {
+    player.t += rdt;
+    S.flash = Math.max(0, S.flash - rdt * 1.3);
+    player.x += mv * 40 * rdt;
+    const g = groupAt(player.x);
+    S.inG = g;
+    if (!g || g.wmax - g.min < 14) startRise();          // 水坑干了，被送回现实
+    else player.x = clamp(player.x, g.min + 3, g.wmax - 3);  // 边界就是水坑的形状
+    if (cat.wp === WAYPOINTS.length - 1 && cat.state === 'sit' && Math.abs(player.x - cat.x) < 16) {
+      player.mode = 'end'; player.t = 0; sMeow(0); tone('sine', 660, 990, 1.6, 0.08);
+    }
+  } else if (player.mode === 'rising') {
+    player.t += rdt;
+    if (player.t < 0.5) S.flash = player.t / 0.5;
+    else {
+      if (player.x > RAIL - 10) player.x = RAIL - 10;
+      player.sink = 16 * Math.max(0, 1 - (player.t - 0.5) / 0.6);
+      S.flash = Math.max(0, 1 - (player.t - 0.5) * 1.6);
+    }
+    if (player.t >= 1.15) { player.mode = 'real'; player.sink = 0; S.flash = 0; }
+  } else if (player.mode === 'end') {
+    player.t += rdt;
+    if (player.t > 1.5) document.getElementById('end').style.opacity = 1;
+  }
+
+  // 镜头
+  const tx = clamp(player.x - 150, 0, WORLD - W);
+  S.camX += (tx - S.camX) * Math.min(1, rdt * 4);
+
+  updateCat(rdt);
+  updateRain(rdt);
+  updateRings(rdt);
+  updateBlooms(rdt);
+
+  if (AC) {
+    const t = AC.currentTime, inside = isInsideView();
+    rainGain.gain.setTargetAtTime(muted ? 0 : 0.03 + S.rain * 0.2, t, 0.6);
+    lp.frequency.setTargetAtTime(inside ? 650 : 7500, t, 0.25);   // 进入倒影，声音变闷
+    master.gain.setTargetAtTime(muted ? 0 : 0.8, t, 0.1);
+  }
+  document.getElementById('wx').textContent = WX_NAME[S.weather] + (S.scale > 1.5 ? '　· 等待中' : '');
+}
+
+function updateCat(dt) {
+  cat.t += dt;
+  const last = cat.wp >= WAYPOINTS.length - 1;
+  if (cat.state === 'sit') {
+    const near = Math.abs(player.x - cat.x) < 48 && player.x <= cat.x + 40;
+    if ((near || cat.startle) && !last && player.mode !== 'end') {
+      cat.wp++; cat.state = 'run'; cat.dir = Math.sign(WAYPOINTS[cat.wp] - cat.x) || 1;
+      if (cat.startle) sMeow(clamp((cat.x - player.x) / 200, -1, 1));
+    }
+    cat.startle = false;
+    cat.meowT -= dt;
+    if (cat.meowT <= 0) {
+      cat.meowT = 8 + Math.random() * 6;
+      if (Math.abs(player.x - cat.x) > 90 && player.mode !== 'end') sMeow(clamp((cat.x - player.x) / 200, -1, 1));
+    }
+  } else {
+    const tx = WAYPOINTS[cat.wp], step = 75 * dt;
+    if (Math.abs(tx - cat.x) <= step) { cat.x = tx; cat.state = 'sit'; cat.dir = -1; }
+    else cat.x += Math.sign(tx - cat.x) * step;
+  }
+}
+
+function newDrop(anyY) {
+  return { x: Math.random() * (W + 60) - 10, y: anyY ? Math.random() * H : -Math.random() * 30,
+    v: 240 + Math.random() * 120, l: 3 + (Math.random() * 4 | 0), land: BACK + Math.random() * 40 };
+}
+function updateRain(dt) {
+  const target = Math.round(S.rain * 240);
+  while (drops.length < target) drops.push(newDrop(drops.length < 5));
+  if (drops.length > target) drops.length = target;
+  const cam = S.camX, s0 = SHELTER[0] - cam, s1 = SHELTER[1] - cam;
+  for (const d of drops) {
+    d.y += d.v * dt; d.x -= d.v * 0.08 * dt;
+    let landY = null;
+    if (d.x > s0 && d.x < s1 && d.y >= 91 && d.y < 96) landY = 91;      // 落在雨棚上
+    else if (d.y >= d.land) landY = d.land;
+    if (landY !== null) {
+      if (splashes.length < 200) splashes.push({ x: d.x, y: landY, t: 0 });
+      Object.assign(d, newDrop(false));
+    }
+  }
+  for (const s of splashes) s.t += dt;
+  splashes = splashes.filter(s => s.t < 0.18);
+}
+
+function updateRings(dt) {
+  // 雨点落在水坑上的小涟漪
+  const visible = puddles.filter(p => p.r >= 2.5 && p.x + p.r > S.camX && p.x - p.r < S.camX + W);
+  let n = S.rain * 38 * dt;
+  while (visible.length && (n >= 1 || Math.random() < n)) {
+    n -= 1;
+    const p = visible[Math.random() * visible.length | 0];
+    rings.push({ x: p.x + (Math.random() * 2 - 1) * p.r * 0.8, y: YP + (Math.random() * 2 - 1) * p.r * 0.15,
+      delay: 0, age: 0, life: 0.6, maxr: 2 + Math.random() * 4, big: false });
+  }
+  for (const r of rings) { if (r.delay > 0) r.delay -= dt; else r.age += dt; }
+  rings = rings.filter(r => r.age < r.life);
+}
+
+function updateBlooms(dt) {
+  if (!isInsideView()) { blooms.length = 0; return; }
+  const g = S.inG;
+  const lo = g ? Math.max(g.min, S.camX - 10) : S.camX, hi = g ? Math.min(g.wmax, S.camX + W + 10) : S.camX + W;
+  let n = (0.6 + S.rain * 22) * dt;
+  const COLS = ['#ff6fb5', '#6ff3ff', '#ffd36f', '#b98bff'];
+  while (hi > lo && (n >= 1 || Math.random() < n)) {
+    n -= 1;
+    const col = COLS[Math.random() * COLS.length | 0], sparks = [];
+    const k = 4 + (Math.random() * 5 | 0);
+    for (let i = 0; i < k; i++) sparks.push({ x: 0, y: 0, vx: (Math.random() - 0.5) * 34, vy: -(25 + Math.random() * 65) });
+    blooms.push({ x: lo + Math.random() * (hi - lo), y: FEET + 3 + Math.random() * 25, age: 0, life: 1.1 + Math.random() * 0.5, col, sparks });
+  }
+  for (const b of blooms) {
+    b.age += dt;
+    for (const s of b.sparks) { s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 60 * dt; }
+  }
+  blooms = blooms.filter(b => b.age < b.life);
+}
+
+// ---------------------------------------------------------------------------
+// 动作
+// ---------------------------------------------------------------------------
+function touchWater() {
+  if (player.mode === 'inside') {
+    // 在倒影里，从下面碰一下水面
+    blooms.push({ x: player.x, y: FEET + 2, age: 0, life: 1.6, col: '#ffffff', sparks: [], big: true });
+    S.touch = 1; sDrip(); return;
+  }
+  if (player.mode !== 'real') return;
+  const p = puddleAt(player.x, 6);
+  if (!p) return;
+  const g = p.g;
+  // 涟漪沿着相连的水传开
+  rings.push({ x: player.x, y: YP, delay: 0, age: 0, life: 1.6, maxr: 60, big: true });
+  for (const q of g.ps) if (Math.abs(q.x - player.x) > 8)
+    rings.push({ x: q.x, y: YP, delay: Math.abs(q.x - player.x) / 110, age: 0, life: 1.6, maxr: 60, big: true });
+  S.touch = 1; sDrip();
+  setTimeout(() => sDrip(), 260);
+  if (cat.state === 'sit' && cat.x >= g.min && cat.x <= g.max) cat.startle = true;  // 惊动小猫
+}
+function tryEnter() {
+  if (player.mode !== 'real') return;
+  if (canEnter()) {
+    player.mode = 'diving'; player.t = 0; sPlop();
+    for (let i = 0; i < 3; i++) rings.push({ x: player.x, y: YP, delay: i * 0.15, age: 0, life: 1.4, maxr: 60, big: true });
+  } else if (puddleAt(player.x, 0)) {
+    // 雨太大，水面是碎的，只能踩出一脚水花
+    sSplash();
+    for (let i = 0; i < 14; i++) splashes.push({ x: player.x - S.camX + (Math.random() - 0.5) * 12, y: FEET - Math.random() * 6, t: 0 });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 绘制
+// ---------------------------------------------------------------------------
+function isInsideView() {
+  return player.mode === 'inside' || player.mode === 'end' || (player.mode === 'rising' && player.t < 0.5);
+}
+
+function drawBackground(c, cam, off, vivid, w) {
+  const g = c.createLinearGradient(0, 0, 0, GROUND);
+  if (vivid) { g.addColorStop(0, '#0c0624'); g.addColorStop(0.6, '#25103f'); g.addColorStop(1, '#4a1a5c'); }
+  else { g.addColorStop(0, '#06070d'); g.addColorStop(0.6, '#0e0f1e'); g.addColorStop(1, '#1a1830'); }
+  c.fillStyle = g; c.fillRect(0, 0, w, GROUND + 4);
+  if (vivid) {
+    for (const s of STARS) {
+      const sx = (((s.x - cam * 0.05 + off) % w) + w) % w;
+      c.fillStyle = `rgba(255,240,255,${0.35 + 0.35 * Math.sin(S.time * 2 + s.p)})`; c.fillRect(sx | 0, s.y, 1, 1);
+    }
+    // 现实里没有的月亮
+    const mx = Math.round(236 - cam * 0.05 + off);
+    glow(c, mx, 30, 30, '#fff0d0', 0.35);
+    c.fillStyle = '#fff4dc'; c.beginPath(); c.arc(mx, 30, 6, 0, Math.PI * 2); c.fill();
+  }
+  c.drawImage(vivid ? FAR_V : FAR_R, Math.round(-LO - cam * 0.3 + off), 0);
+  const hz = c.createLinearGradient(0, GROUND - 50, 0, GROUND);
+  hz.addColorStop(0, 'rgba(0,0,0,0)'); hz.addColorStop(1, vivid ? 'rgba(140,50,140,0.35)' : 'rgba(40,36,70,0.35)');
+  c.fillStyle = hz; c.fillRect(0, GROUND - 50, w, 50);
+  c.drawImage(vivid ? MID_V : MID_R, Math.round(-LO - cam * 0.6 + off), 0);
+  for (const s of signs) {
+    const sx = Math.round(s.x - cam * 0.6 + off);
+    if (sx < -30 || sx > w + 30) continue;
+    let on = 1;
+    if (s.fl) { const f = Math.sin(S.time * 7 + s.ph) + Math.sin(S.time * 13.3 + s.ph * 2); if (f > 1.5) on = 0.2; }
+    if (vivid) {
+      glow(c, sx + s.w / 2, s.y + s.h / 2, 16, s.col, 0.38 * on);
+      c.globalAlpha = on; c.fillStyle = s.col; c.fillRect(sx, s.y, s.w, s.h);
+      c.fillStyle = 'rgba(255,255,255,0.75)';
+      if (s.vert) for (let k = 1; k < s.h - 1; k += 3) c.fillRect(sx + 1, s.y + k, 1, 1);
+      else for (let k = 1; k < s.w - 1; k += 3) c.fillRect(sx + k, s.y + 1, 1, 1);
+    } else {
+      glow(c, sx + s.w / 2, s.y + s.h / 2, 10, s.col, 0.06 * on);
+      c.globalAlpha = 0.35 * on; c.fillStyle = s.col; c.fillRect(sx, s.y, s.w, s.h);
+    }
+    c.globalAlpha = 1;
+  }
+}
+
+function drawGround(c, cam, vivid) {
+  const g = c.createLinearGradient(0, GROUND, 0, H);
+  g.addColorStop(0, vivid ? '#1d1240' : '#13142a'); g.addColorStop(0.3, vivid ? '#170e33' : '#0f1020'); g.addColorStop(1, vivid ? '#0c0720' : '#08080f');
+  c.fillStyle = g; c.fillRect(0, GROUND, W, H - GROUND);
+  c.fillStyle = vivid ? '#3a2a78' : '#1e2034'; c.fillRect(0, BACK, W, 1);
+  c.globalCompositeOperation = 'lighter';
+  for (const L of LIGHTS) {
+    const sx = L.x - cam; if (sx < -20 || sx > W + 20) continue;
+    const gg = c.createLinearGradient(0, BACK, 0, H);
+    gg.addColorStop(0, hexA(L.col, vivid ? 0.22 : 0.09)); gg.addColorStop(1, hexA(L.col, 0));
+    c.fillStyle = gg; c.fillRect(Math.round(sx) - 3, BACK, 6, H - BACK);
+  }
+  c.globalCompositeOperation = 'source-over';
+  const c0 = CANAL0 - cam, c1 = CANAL1 - cam;
+  if (c1 > 0 && c0 < W) {
+    c.fillStyle = vivid ? '#120830' : '#05070f'; c.fillRect(Math.round(c0), GROUND + 2, CANAL1 - CANAL0, H - GROUND - 2);
+    c.fillStyle = vivid ? 'rgba(160,120,255,0.25)' : 'rgba(90,110,160,0.12)';
+    for (let y = GROUND + 6; y < H; y += 4) c.fillRect(Math.round(c0 + 8 + Math.sin(S.time * 1.5 + y) * 3 + (y * 7 % 40)), y, 6, 1);
+  }
+}
+
+function drawNear(c, cam, off, vivid) {
+  const X = x => Math.round(x - cam + off), w = c.canvas.width;
+  // 倒影里多出来的：一串灯笼
+  if (vivid) {
+    c.fillStyle = '#7a3a6a';
+    for (let x = 380; x <= 560; x++) { const u = (x - 470) / 90; c.fillRect(X(x), Math.round(56 + 10 * (1 - u * u)), 1, 1); }
+    for (let x = 388; x <= 552; x += 14) {
+      const u = (x - 470) / 90, y = Math.round(56 + 10 * (1 - u * u)), col = (x / 14 | 0) % 2 ? '#ff7a4a' : '#ffc04a';
+      glow(c, X(x) + 1, y + 4, 9, col, 0.45); c.fillStyle = col; c.fillRect(X(x) - 1, y + 1, 3, 4);
+    }
+  }
+  // 路灯
+  for (const lx of [300, 610]) {
+    const sx = X(lx); if (sx < -40 || sx > w + 40) continue;
+    c.fillStyle = vivid ? '#5a4aa8' : '#262940'; c.fillRect(sx, 66, 2, 82); c.fillRect(sx, 66, 7, 1);
+    c.fillStyle = '#ffe3a0'; c.fillRect(sx + 4, 67, 5, 2);
+    glow(c, sx + 6, 69, vivid ? 36 : 26, '#ffd890', vivid ? 0.55 : 0.22);
+    c.globalCompositeOperation = 'lighter'; c.fillStyle = hexA('#ffd890', vivid ? 0.07 : 0.035);
+    c.beginPath(); c.moveTo(sx + 4, 69); c.lineTo(sx + 9, 69); c.lineTo(sx + 22, 148); c.lineTo(sx - 9, 148); c.closePath(); c.fill();
+    c.globalCompositeOperation = 'source-over';
+  }
+  // 公交站雨棚
+  { const a = X(66);
+    if (a > -100 && a < w + 10) {
+      c.fillStyle = vivid ? '#4c3c96' : '#24273e'; c.fillRect(a, 91, 88, 4);
+      c.fillStyle = vivid ? '#8f7af0' : '#33374f'; c.fillRect(a, 91, 88, 1);
+      c.fillStyle = vivid ? '#4c3c96' : '#22253a'; c.fillRect(X(72), 95, 2, 53); c.fillRect(X(148), 95, 2, 53);
+      c.fillStyle = vivid ? 'rgba(140,200,255,0.12)' : 'rgba(120,140,180,0.06)'; c.fillRect(X(74), 97, 52, 40);
+      c.fillStyle = vivid ? '#bfe8ff' : '#6f7f98'; c.fillRect(X(128), 100, 18, 36);
+      if (vivid) { c.fillStyle = '#ff8fd0'; c.fillRect(X(130), 104, 14, 10); }
+      glow(c, X(137), 118, vivid ? 30 : 18, '#cfe6ff', vivid ? 0.4 : 0.12);
+      c.fillStyle = vivid ? '#5a4aa8' : '#2a2d44'; c.fillRect(X(84), 130, 34, 2); c.fillRect(X(86), 132, 1, 8); c.fillRect(X(115), 132, 1, 8);
+    }
+  }
+  // 自动售货机
+  { const sx = X(442);
+    if (sx > -40 && sx < w + 40) {
+      c.fillStyle = vivid ? '#9ff2ff' : '#55667e'; c.fillRect(sx, 116, 12, 32);
+      c.fillStyle = vivid ? '#ff5fa8' : '#3a3550'; c.fillRect(sx + 2, 119, 8, 10);
+      c.fillStyle = vivid ? '#ffe27a' : '#44485e'; for (let i = 0; i < 3; i++) c.fillRect(sx + 2 + i * 3, 132, 2, 2);
+      glow(c, sx + 6, 130, vivid ? 30 : 16, '#a8f0ff', vivid ? 0.45 : 0.12);
+    }
+  }
+  // 河边栏杆
+  c.fillStyle = vivid ? '#8a7ad8' : '#3a3f5a';
+  for (const px of [798, 804, 810]) c.fillRect(X(px), 128, 1, 20);
+  c.fillRect(X(796), 129, 16, 1); c.fillRect(X(796), 137, 16, 1);
+  // 倒影里多出来的：一座通往对岸的桥
+  if (vivid) {
+    const b0 = 806, b1 = 882;
+    for (let x = b0; x <= b1; x++) {
+      const u = (x - 844) / 38, y = Math.round(112 + 28 * u * u);
+      c.fillStyle = '#ffd0f0'; c.fillRect(X(x), y, 1, 1);
+      if ((x - b0) % 6 === 0) { c.fillStyle = 'rgba(255,200,240,0.5)'; c.fillRect(X(x), y, 1, 148 - y); }
+    }
+    c.fillStyle = '#ffe0f4'; c.fillRect(X(b0), 148, b1 - b0, 2);
+    glow(c, X(844), 128, 46, '#ff9ad8', 0.3);
+  }
+  // 对岸：一棵树、一盏灯
+  c.fillStyle = vivid ? '#2a1a5a' : '#0c0d1a';
+  c.beginPath(); c.arc(X(905), 104, 14, 0, Math.PI * 2); c.fill(); c.fillRect(X(904), 104, 2, 44);
+  c.fillStyle = vivid ? '#6a58c0' : '#22253a'; c.fillRect(X(925), 112, 2, 36);
+  c.fillStyle = '#ffc070'; c.fillRect(X(922), 104, 8, 8);
+  glow(c, X(926), 108, vivid ? 30 : 18, '#ffc070', vivid ? 0.5 : 0.2);
+}
+
+function drawCat(c, sx, feetY, scale, alphaGlow) {
+  const spr = cat.state === 'run' ? CAT_RUN : CAT_SIT;
+  const sw = spr[0].length * scale, sh = spr.length * scale;
+  glow(c, sx, feetY - sh / 2, 10 * scale, '#ffd88a', alphaGlow);
+  drawSprite(c, spr, Math.round(sx - sw / 2), Math.round(feetY - sh), scale, PAL_CAT, cat.dir < 0);
+}
+
+function drawPlayer(c, cam, inside) {
+  const sx = Math.round(player.x - cam) - 3, y = FEET - 15 + Math.round(player.sink);
+  const legs = player.walk > 0 && Math.floor(player.walk) % 2 ? P_LEG_B : P_LEG_A;
+  const pal = inside ? PAL_IN : PAL_REAL;
+  if (inside) glow(c, sx + 3, y + 8, 14, '#9fb0ff', 0.25);
+  c.save();
+  if (player.sink > 0) { c.beginPath(); c.rect(0, 0, W, FEET + 1); c.clip(); }
+  drawSprite(c, P_TOP, sx, y, 1, pal, player.dir < 0);
+  drawSprite(c, legs, sx, y + P_TOP.length, 1, pal, player.dir < 0);
+  c.restore();
+}
+
+function drawRingPixels(cam, r, insideMode) {
+  if (r.delay > 0) return;
+  const k = r.age / r.life;
+  const rr = r.big ? 2 + r.age * 30 : 1 + k * r.maxr;
+  const a = (1 - k) * (r.big ? 0.75 : 0.5);
+  const n = Math.max(10, rr * 5 | 0);
+  ctx.fillStyle = `rgba(210,228,255,${a})`;
+  for (let i = 0; i < n; i++) {
+    const an = i / n * Math.PI * 2, wx = r.x + Math.cos(an) * rr, y = r.y + Math.sin(an) * rr * 0.3;
+    if (insideMode || inPuddle(wx, y)) ctx.fillRect(Math.round(wx - cam), Math.round(y), 1, 1);
+  }
+}
+
+function drawPuddles(cam) {
+  const pxs = player.x - cam;
+  const amp = 0.35 + S.rain * 0.9 + S.touch * 1.6;
+  const broken = Math.max(0, (S.rain - 0.55) / 0.45);      // 雨越大，倒影越碎
+  for (const g of S.gs) for (const p of g.ps) {
+    const ry = p.r * 0.3;
+    if (p.x + p.r < cam || p.x - p.r > cam + W) continue;
+    for (let y = Math.ceil(YP - ry); y <= Math.floor(YP + ry); y++) {
+      const dy = (y + 0.5 - YP) / ry; if (Math.abs(dy) >= 1) continue;
+      const hw = p.r * Math.sqrt(1 - dy * dy);
+      let x0 = Math.round(p.x - hw - cam), x1 = Math.round(Math.min(p.x + hw, CANAL0) - cam);
+      x0 = Math.max(0, x0); x1 = Math.min(W, x1); if (x1 <= x0) continue;
+      ctx.fillStyle = '#05060c'; ctx.fillRect(x0, y, x1 - x0, 1);
+      // 远处的水面映出楼底，近处的水面映出高处和天空
+      const t = clamp((y + 0.5 - (YP - g.hg)) / (2 * g.hg), 0, 1);
+      const ys = Math.max(0, Math.round(122 - 112 * Math.pow(t, 1.7)));
+      let off = Math.sin(y * 1.3 + S.time * 2.4) * amp * (0.5 + t);
+      if (broken > 0) off += (Math.random() - 0.5) * broken * 7;
+      const sw = (x1 - x0) * (1 + K);
+      const sx = clamp(M + x0 + (x0 - pxs) * K + off, 0, R.width - sw);
+      ctx.globalAlpha = (0.84 + 0.12 * Math.sin(S.time * 3 + y * 0.7)) * (1 - broken * 0.45);
+      ctx.drawImage(R, sx, ys, sw, 1, x0, y, x1 - x0, 1);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = 'rgba(150,170,220,0.22)'; ctx.fillRect(x0, y, 1, 1); ctx.fillRect(x1 - 1, y, 1, 1);
+    }
+  }
+}
+
+function renderReal(cam) {
+  // 现实
+  drawBackground(ctx, cam, 0, false, W);
+  drawGround(ctx, cam, false);
+  drawNear(ctx, cam, 0, false);
+  // 倒影世界（只通过水坑看到）
+  rc.clearRect(0, 0, R.width, H);
+  drawBackground(rc, cam, M, true, R.width);
+  drawNear(rc, cam, M, true);
+  { const cs = cat.x - cam, pxs = player.x - cam;
+    drawCat(rc, M + cs + (cs - pxs) * K, 121, 2, 0.5); }   // 小猫只存在于倒影里
+  drawPuddles(cam);
+  for (const r of rings) drawRingPixels(cam, r, false);
+  if (canEnter()) {   // 弱提示：可以走进去时，脚下有一圈很淡的光
+    const a = 0.25 + 0.2 * Math.sin(S.time * 4), rr = 6 + Math.sin(S.time * 2);
+    ctx.fillStyle = `rgba(220,235,255,${a})`;
+    for (let i = 0; i < 24; i++) { const an = i / 24 * Math.PI * 2;
+      ctx.fillRect(Math.round(player.x - cam + Math.cos(an) * rr), Math.round(FEET + 1 + Math.sin(an) * rr * 0.3), 1, 1); }
+  }
+  drawPlayer(ctx, cam, false);
+  ctx.fillStyle = `rgba(170,190,240,${0.28 + S.rain * 0.2})`;
+  for (const d of drops) ctx.fillRect(Math.round(d.x), Math.round(d.y), 1, d.l);
+  ctx.fillStyle = 'rgba(190,210,255,0.5)';
+  for (const s of splashes) { const h = Math.round(s.t * 14); ctx.fillRect(Math.round(s.x) - 1, Math.round(s.y) - h, 1, 1); ctx.fillRect(Math.round(s.x) + 1, Math.round(s.y) - h, 1, 1); }
+}
+
+function renderInside(cam) {
+  drawBackground(ctx, cam, 0, true, W);
+  drawGround(ctx, cam, true);
+  drawNear(ctx, cam, 0, true);
+  // 低头看：透过脚下的水面，隐约是现实中的街道
+  drawBackground(ac, cam, 0, false, W); drawGround(ac, cam, false); drawNear(ac, cam, 0, false);
+  ctx.save(); ctx.globalAlpha = 0.22; ctx.translate(0, 332); ctx.scale(1, -1);
+  ctx.drawImage(A, 0, 92, W, 58, 0, 152, W, 28); ctx.restore();
+  ctx.fillStyle = 'rgba(210,225,255,0.3)'; ctx.fillRect(0, FEET + 1, W, 1);
+  // 小猫
+  const endGlow = player.mode === 'end' ? 0.5 + 0.4 * Math.min(1, player.t) : 0.4;
+  if (player.mode === 'end') cat.dir = player.x < cat.x ? -1 : 1;
+  drawCat(ctx, cat.x - cam, FEET, 1, endGlow);
+  if (player.mode === 'end') glow(ctx, cat.x - cam, FEET - 6, 20 + player.t * 30, '#ffe6b0', Math.min(0.6, player.t * 0.3));
+  drawPlayer(ctx, cam, true);
+  // 雨往上开花
+  ctx.globalCompositeOperation = 'lighter';
+  for (const b of blooms) {
+    const k = b.age / b.life, a = 1 - k, sx = b.x - cam;
+    const rr = b.big ? 2 + b.age * 26 : 1 + k * 9, n = Math.max(10, rr * 5 | 0);
+    ctx.fillStyle = hexA(b.col, a * (b.big ? 0.8 : 0.6));
+    for (let i = 0; i < n; i++) { const an = i / n * Math.PI * 2;
+      ctx.fillRect(Math.round(sx + Math.cos(an) * rr), Math.round(b.y + Math.sin(an) * rr * 0.35), 1, 1); }
+    ctx.fillStyle = hexA(b.col, a * 0.9);
+    for (const s of b.sparks) ctx.fillRect(Math.round(sx + s.x), Math.round(b.y + s.y), 1, 1);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  // 世界的边界就是水坑的形状
+  const g = S.inG;
+  if (g) {
+    const gx0 = Math.round(g.min - cam), gx1 = Math.round(g.wmax - cam);
+    const fog = 'rgba(14,8,34,0.94)';
+    if (gx0 > 0) {
+      ctx.fillStyle = fog; ctx.fillRect(0, 0, gx0, H);
+      const gr = ctx.createLinearGradient(gx0, 0, gx0 + 22, 0); gr.addColorStop(0, fog); gr.addColorStop(1, 'rgba(14,8,34,0)');
+      ctx.fillStyle = gr; ctx.fillRect(gx0, 0, 22, H);
+    }
+    if (gx1 < W) {
+      ctx.fillStyle = fog; ctx.fillRect(gx1, 0, W - gx1, H);
+      const gr = ctx.createLinearGradient(gx1, 0, gx1 - 22, 0); gr.addColorStop(0, fog); gr.addColorStop(1, 'rgba(14,8,34,0)');
+      ctx.fillStyle = gr; ctx.fillRect(gx1 - 22, 0, 22, H);
+    }
+  }
+  // 整个世界随水面轻轻颤动
+  tc.clearRect(0, 0, W, H); tc.drawImage(cv, 0, 0);
+  const amp = 0.4 + S.rain * 1.8 + S.touch * 1.5;
+  for (let y = 0; y < H; y++) {
+    let o = Math.sin(y * 0.12 + S.time * 1.7) * amp;
+    if (S.rain > 0.65) o += Math.sin(y * 0.9 + S.time * 9) * S.rain * 1.5;
+    o = Math.round(o); if (o) ctx.drawImage(T, 0, y, W, 1, o, y, W, 1);
+  }
+}
+
+let vign = null;
+function render() {
+  const cam = Math.round(S.camX);
+  if (isInsideView()) renderInside(cam); else renderReal(cam);
+  if (S.flash > 0) { ctx.fillStyle = `rgba(225,240,255,${Math.min(1, S.flash)})`; ctx.fillRect(0, 0, W, H); }
+  if (!vign) { vign = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, W * 0.62);
+    vign.addColorStop(0, 'rgba(0,0,0,0)'); vign.addColorStop(1, 'rgba(0,0,0,0.5)'); }
+  ctx.fillStyle = vign; ctx.fillRect(0, 0, W, H);
+}
+
+// ---------------------------------------------------------------------------
+// 输入与主循环
+// ---------------------------------------------------------------------------
+function begin() {
+  if (started) return;
+  started = true; initAudio();
+  document.getElementById('start').style.display = 'none';
+}
+window.addEventListener('keydown', e => {
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
+  if (!started) { begin(); return; }
+  if (e.repeat) { keys[e.code] = true; return; }
+  keys[e.code] = true;
+  if (e.code === 'KeyE') touchWater();
+  if (e.code === 'ArrowDown' || e.code === 'KeyS') tryEnter();
+  if ((e.code === 'ArrowUp' || e.code === 'KeyW') && player.mode === 'inside') startRise();
+  if (e.code === 'KeyM') muted = !muted;
+  if (e.code === 'KeyR') reset();
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+document.getElementById('start').addEventListener('click', begin);
+
+reset();
+let last = performance.now();
+function frame(now) {
+  const rdt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (started) update(rdt);
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// 供调试和测试使用
+window.__game = { S, player, cat, puddles, update, render, reset, begin, tryEnter, touchWater, startRise, keys };
+</script>
+</body>
+</html>

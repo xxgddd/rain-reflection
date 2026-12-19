@@ -3,15 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>雨中倒影 · 原型 v0.1</title>
+<title>雨中倒影 · 原型 v0.2</title>
 <style>
   html, body { margin: 0; height: 100%; background: #05050a; color: #8d93b8;
     font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
   #wrap { display: flex; flex-direction: column; align-items: center; justify-content: center;
     min-height: 100%; gap: 12px; padding: 12px; box-sizing: border-box; }
-  #stage { position: relative; width: min(96vw, calc((100vh - 90px) * 16 / 9)); aspect-ratio: 16 / 9; }
+  #stage { position: relative; width: min(96vw, calc((100vh - 90px) * 16 / 9)); aspect-ratio: 16 / 9; overflow: hidden; }
   canvas { width: 100%; height: 100%; display: block; background: #000;
     image-rendering: pixelated; image-rendering: crisp-edges; }
+  #vig { position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,.55) 100%); }
+  #flash { position: absolute; inset: 0; pointer-events: none; background: #e8f0ff; opacity: 0; }
   #wx { position: absolute; top: 10px; left: 12px; font-size: 12px; letter-spacing: 3px; opacity: .5; color: #c8cff0; }
   .ov { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     color: #eef; text-align: center; transition: opacity 2.5s; }
@@ -28,10 +31,12 @@
 <div id="wrap">
   <div id="stage">
     <canvas id="c"></canvas>
+    <div id="vig"></div>
+    <div id="flash"></div>
     <div id="wx"></div>
     <div id="start" class="ov">
       <h1>雨中倒影</h1>
-      <p>原型 v0.1 · 第一夜</p>
+      <p>原型 v0.2 · 第一夜</p>
       <p style="margin-top:18px">点击或按任意键开始（建议戴耳机）</p>
     </div>
     <div id="end" class="ov">
@@ -41,11 +46,10 @@
     </div>
   </div>
   <div id="help">
-    <kbd>←</kbd><kbd>→</kbd> 走动　
-    按住 <kbd>空格</kbd> 等待　
+    <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> 走动　
+    <kbd>空格</kbd> 走进水坑 / 回到现实　
     <kbd>E</kbd> 拨动水面　
-    <kbd>↓</kbd> 走进水坑　
-    <kbd>↑</kbd> 回到现实　
+    按住 <kbd>Shift</kbd> 等待　
     <kbd>M</kbd> 声音　
     <kbd>R</kbd> 重来
   </div>
@@ -53,36 +57,23 @@
 
 <script>
 "use strict";
-// ---------------------------------------------------------------------------
-// 基本常量
-// ---------------------------------------------------------------------------
-const W = 320, H = 180;          // 内部像素分辨率
-const M = 64;                    // 倒影缓冲左右多留的边距（用于视角偏移）
-const K = 0.3;                   // 视角偏移强度：站的位置不同，倒影里映出的内容不同
-const WORLD = 1000;              // 世界宽度
-const GROUND = 120;              // 楼房底部
-const BACK = 140;                // 人行道后沿
-const FEET = 150;                // 角色脚底
-const YP = 157;                  // 水坑中心线
-const RAIL = 804, CANAL0 = 808, CANAL1 = 880;  // 栏杆、河道
-const SHELTER = [66, 154];       // 雨棚范围
-const WAYPOINTS = [262, 405, 548, 692, 930];   // 小猫停留的位置，最后一个在河对岸
-const LO = 60;                   // 远景图层的起始偏移
-const NEON = ['#ff4fa3', '#4ff0ff', '#b07bff', '#ffc94f', '#ff6a5a'];
-const LIGHTS = [
-  { x: 137, col: '#cfe6ff' }, { x: 305, col: '#ffd890' }, { x: 448, col: '#a8f0ff' },
-  { x: 615, col: '#ffd890' }, { x: 926, col: '#ffc070' },
-];
+// ===========================================================================
+// 核心思路
+// 现实世界永远在地面以上 (y > 0)，倒影世界永远在地面以下 (y < 0)，是现实的镜像，
+// 但多了一些现实中没有的东西。地面上的水坑是两个世界之间唯一的窗。
+// 走进水坑时，镜头绕着水面翻转 180°，倒影世界变成正立的，现实倒挂在水面另一边。
+// ===========================================================================
+const W = 384, H = 216;                       // 内部像素分辨率
+const GX0 = -40, GZ0 = -16, GW = 80, GH = 24, PPU = 8;   // 水坑贴图覆盖的地面范围
+const CW = GW * PPU, CH = GH * PPU;
 
 const cv = document.getElementById('c');
 cv.width = W; cv.height = H;
-const ctx = cv.getContext('2d');
-function mk(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h;
-  const x = c.getContext('2d'); x.imageSmoothingEnabled = false; return [c, x]; }
-ctx.imageSmoothingEnabled = false;
-const [R, rc] = mk(W + 2 * M, H);   // 倒影世界的画面（现实中只通过水坑看到）
-const [A, ac] = mk(W, H);           // 现实画面（在倒影里低头时看到）
-const [T, tc] = mk(W, H);           // 颤动后处理
+const gl = cv.getContext('webgl2', { antialias: false, alpha: false });
+if (!gl) {
+  document.getElementById('start').innerHTML = '<h1>雨中倒影</h1><p>这个浏览器不支持 WebGL2，请换用最新版 Chrome、Edge 或 Safari。</p>';
+  throw new Error('WebGL2 not supported');
+}
 
 // ---------------------------------------------------------------------------
 // 工具
@@ -91,164 +82,434 @@ function rng(seed) { return function () { seed |= 0; seed = seed + 0x6D2B79F5 | 
   let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
   return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-function hexA(h, a) { const n = parseInt(h.slice(1), 16); return `rgba(${n >> 16},${n >> 8 & 255},${n & 255},${a})`; }
-function glow(c, x, y, r, col, a) {
-  if (a <= 0) return;
-  const g = c.createRadialGradient(x, y, 0, x, y, r);
-  g.addColorStop(0, hexA(col, a)); g.addColorStop(1, hexA(col, 0));
-  c.globalCompositeOperation = 'lighter'; c.fillStyle = g; c.fillRect(x - r, y - r, r * 2, r * 2);
-  c.globalCompositeOperation = 'source-over';
-}
-function drawSprite(c, rows, x, y, s, pal, flip) {
-  for (let r = 0; r < rows.length; r++) {
-    const row = rows[r];
-    for (let i = 0; i < row.length; i++) {
-      const col = pal[row[i]]; if (!col) continue;
-      const ix = flip ? row.length - 1 - i : i;
-      c.fillStyle = col; c.fillRect(x + ix * s, y + r * s, s, s);
-    }
-  }
-}
+const ease = t => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const mulc = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+const mixc = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+
+const m4 = {
+  I() { return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]); },
+  mul(a, b) { const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; }
+    return o; },
+  T(x, y, z) { const m = m4.I(); m[12] = x; m[13] = y; m[14] = z; return m; },
+  S(x, y, z) { const m = m4.I(); m[0] = x; m[5] = y; m[10] = z; return m; },
+  RY(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]); },
+  persp(fov, asp, n, f) { const t = 1 / Math.tan(fov / 2);
+    return new Float32Array([t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0]); },
+  look(e, t, u) {
+    let zx = e[0] - t[0], zy = e[1] - t[1], zz = e[2] - t[2]; let l = Math.hypot(zx, zy, zz); zx /= l; zy /= l; zz /= l;
+    let xx = u[1] * zz - u[2] * zy, xy = u[2] * zx - u[0] * zz, xz = u[0] * zy - u[1] * zx; l = Math.hypot(xx, xy, xz); xx /= l; xy /= l; xz /= l;
+    const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+    return new Float32Array([xx, yx, zx, 0, xy, yy, zy, 0, xz, yz, zz, 0,
+      -(xx * e[0] + xy * e[1] + xz * e[2]), -(yx * e[0] + yy * e[1] + yz * e[2]), -(zx * e[0] + zy * e[1] + zz * e[2]), 1]);
+  },
+  inv(a) { const o = new Float32Array(16);
+    const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3], a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7],
+      a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11], a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
+    const b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10, b02 = a00 * a13 - a03 * a10, b03 = a01 * a12 - a02 * a11,
+      b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12, b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30,
+      b08 = a20 * a33 - a23 * a30, b09 = a21 * a32 - a22 * a31, b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
+    const det = 1 / (b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06);
+    o[0] = (a11 * b11 - a12 * b10 + a13 * b09) * det; o[1] = (a02 * b10 - a01 * b11 - a03 * b09) * det;
+    o[2] = (a31 * b05 - a32 * b04 + a33 * b03) * det; o[3] = (a22 * b04 - a21 * b05 - a23 * b03) * det;
+    o[4] = (a12 * b08 - a10 * b11 - a13 * b07) * det; o[5] = (a00 * b11 - a02 * b08 + a03 * b07) * det;
+    o[6] = (a32 * b02 - a30 * b05 - a33 * b01) * det; o[7] = (a20 * b05 - a22 * b02 + a23 * b01) * det;
+    o[8] = (a10 * b10 - a11 * b08 + a13 * b06) * det; o[9] = (a01 * b08 - a00 * b10 - a03 * b06) * det;
+    o[10] = (a30 * b04 - a31 * b02 + a33 * b00) * det; o[11] = (a21 * b02 - a20 * b04 - a23 * b00) * det;
+    o[12] = (a11 * b07 - a10 * b09 - a12 * b06) * det; o[13] = (a00 * b09 - a01 * b07 + a02 * b06) * det;
+    o[14] = (a31 * b01 - a30 * b03 - a32 * b00) * det; o[15] = (a20 * b03 - a21 * b01 + a22 * b00) * det;
+    return o; },
+};
+const MIRROR = m4.S(1, -1, 1);
+const IDENT = m4.I();
 
 // ---------------------------------------------------------------------------
-// 城市生成（固定种子，每次都一样）
+// 着色器
 // ---------------------------------------------------------------------------
-function genBuildings(x0, x1, minH, maxH, minW, maxW, gap, seed) {
-  const r = rng(seed); const out = []; let x = x0;
-  while (x < x1) {
-    const w = minW + (r() * (maxW - minW) | 0), h = minH + (r() * (maxH - minH) | 0);
-    const wins = [];
-    for (let wy = 4; wy < h - 4; wy += 5) for (let wx = 3; wx < w - 3; wx += 4) wins.push({ x: wx, y: wy, v: r(), c: r() });
-    out.push({ x, w, h, wins, roof: r() });
-    x += w + (r() * gap | 0);
-  }
-  return out;
-}
-const farB = genBuildings(-60, 900, 30, 72, 14, 30, 4, 11);
-const midB = genBuildings(-60, 1120, 45, 100, 20, 40, 22, 23);
+const MESH_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aCol; layout(location=2) in vec2 aUv; layout(location=3) in float aKind;
+uniform mat4 uVP; uniform mat4 uM; uniform float uTime; uniform float uWob; uniform float uShat;
+out vec3 vCol; out vec2 vUv; out float vKind; out vec3 vW;
+void main() {
+  vec4 w = uM * vec4(aPos, 1.0);
+  float d = min(abs(w.y), 12.0);           // 离水面越远，晃得越厉害
+  w.x += (sin(w.y * 0.55 + uTime * 1.7) * 0.045 + sin(w.y * 1.9 - uTime * 2.9) * 0.018) * d * uWob
+       + sin(w.y * 5.0 + uTime * 19.0) * d * 0.035 * uShat;
+  vW = w.xyz; vCol = aCol; vUv = aUv; vKind = aKind;
+  gl_Position = uVP * w;
+}`;
 
-function bakeLayer(bs, vivid, kind) {
-  const [c, x] = mk(1300, GROUND);
-  for (const b of bs) {
-    const bx = b.x + LO, by = GROUND - b.h;
-    x.fillStyle = kind === 'far' ? (vivid ? '#1c1446' : '#10122a') : (vivid ? '#26195c' : '#171a33');
-    x.fillRect(bx, by, b.w, b.h);
-    if (vivid && kind === 'mid') { x.fillStyle = '#4a36a0'; x.fillRect(bx, by, b.w, 1); x.fillRect(bx, by, 1, b.h); }
-    if (b.roof < 0.3) { x.fillStyle = x.fillStyle; x.fillRect(bx + (b.w / 2 | 0), by - 6, 1, 6); }
-    const thr = vivid ? (kind === 'far' ? 0.28 : 0.4) : (kind === 'far' ? 0.07 : 0.11);
-    for (const wn of b.wins) {
-      if (wn.v >= thr) continue;
-      let col;
-      if (vivid) col = wn.c < 0.6 ? '#ffc977' : (wn.c < 0.85 ? '#8fe8ff' : '#ff8fd0');
-      else col = kind === 'far' ? '#33304e' : '#4a4464';
-      x.fillStyle = col; x.fillRect(bx + wn.x, by + wn.y, 2, 2);
-      if (vivid && wn.v < thr * 0.45) glow(x, bx + wn.x + 1, by + wn.y + 1, 6, col, 0.28);
-    }
+const MESH_FS = `#version 300 es
+precision highp float;
+in vec3 vCol; in vec2 vUv; in float vKind; in vec3 vW;
+uniform sampler2D uWater; uniform sampler2D uRipple;
+uniform vec4 uGround; uniform float uVivid; uniform float uTime;
+uniform vec3 uCam; uniform vec3 uFog; uniform vec2 uFogR;
+uniform vec4 uLamps[8]; uniform vec3 uLampC[8];
+out vec4 o;
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+vec3 groundCol(vec2 p, float wf) {
+  float n = h(floor(p * 5.0));
+  vec3 c;
+  if (p.y > 7.8) {                                    // 河
+    c = vec3(0.02, 0.025, 0.045) + 0.05 * step(0.985, h(floor(p * vec2(2.0, 6.0)) + floor(uTime * 2.0)));
+  } else if (p.y < -5.0 || p.y > 4.0) {               // 人行道
+    vec2 t = fract(p * 0.7);
+    float seam = max(step(t.x, 0.06), step(t.y, 0.06));
+    c = mix(vec3(0.105, 0.11, 0.145), vec3(0.075, 0.078, 0.1), seam);
+  } else {                                            // 马路
+    c = vec3(0.055, 0.06, 0.08);
+    if (abs(p.y + 0.5) < 0.09 && fract(p.x * 0.16) < 0.5) c = vec3(0.2, 0.2, 0.18);
+    if (p.x > 13.0 && p.x < 17.5 && fract(p.y * 0.55) < 0.5) c = vec3(0.17, 0.17, 0.19);
   }
+  if (abs(p.y + 5.0) < 0.14 || abs(p.y - 4.0) < 0.14) c = vec3(0.15, 0.155, 0.19);
+  c *= 0.85 + 0.3 * n;
+  c += 0.025 * step(0.96, h(floor(p * vec2(1.5, 9.0)) + 3.0));
+  vec3 L = vec3(0.0);
+  for (int i = 0; i < 8; i++) { vec2 dd = p - uLamps[i].xy; L += uLampC[i] * uLamps[i].z * exp(-dot(dd, dd) * 0.16); }
+  c += L * 0.3;
+  c *= 1.0 - 0.4 * smoothstep(0.2, 0.5, wf);          // 水坑边缘湿得更深
+  if (uVivid > 0.5) c = c * vec3(1.2, 0.85, 1.7) + vec3(0.05, 0.02, 0.09) + L * 0.35;
   return c;
 }
-const FAR_R = bakeLayer(farB, false, 'far'), FAR_V = bakeLayer(farB, true, 'far');
-const MID_R = bakeLayer(midB, false, 'mid'), MID_V = bakeLayer(midB, true, 'mid');
 
-const signs = [];
-{ const r = rng(99);
-  for (const b of midB) {
-    if (r() > 0.55) continue;
-    const col = NEON[r() * NEON.length | 0], vert = r() < 0.65;
-    if (vert) signs.push({ x: b.x + (r() < 0.5 ? 1 : b.w - 5), y: Math.max(22, GROUND - b.h + 8 + (r() * 20 | 0)), w: 3, h: 12 + (r() * 14 | 0), col, ph: r() * 10, fl: r() < 0.25, vert });
-    else signs.push({ x: b.x + 3, y: Math.max(22, GROUND - b.h + 6 + (r() * 30 | 0)), w: Math.min(b.w - 6, 10 + (r() * 10 | 0)), h: 3, col, ph: r() * 10, fl: r() < 0.25, vert });
+vec3 windows(vec2 uv, vec3 wall) {
+  if (uv.y < 1.6) {                                   // 一楼的店面
+    float s = h(vec2(floor(uv.x / 2.6), 5.0)); float fx = fract(uv.x / 2.6);
+    if (uv.y > 0.2 && uv.y < 1.4 && fx > 0.08 && fx < 0.92 && s < mix(0.15, 0.55, uVivid))
+      return uVivid > 0.5 ? vec3(1.0, 0.82, 0.55) * 0.9 : vec3(0.3, 0.28, 0.22);
+    return wall * 0.8;
   }
+  vec2 cs = vec2(1.1, 1.4);
+  vec2 cell = floor(uv / cs), f = fract(uv / cs);
+  if (!(f.x > 0.22 && f.x < 0.78 && f.y > 0.28 && f.y < 0.78)) return wall;
+  float r = h(cell);
+  bool lit = r < mix(0.1, 0.45, uVivid);              // 倒影里亮着的窗更多
+  if (h(cell + 9.1) < 0.04) lit = lit && sin(uTime * 2.5 + r * 60.0) > 0.0;
+  if (!lit) return wall * 0.55 + vec3(0.01, 0.01, 0.02);
+  float k = h(cell + 3.7);
+  if (uVivid < 0.5) return mix(vec3(0.42, 0.37, 0.27), vec3(0.28, 0.32, 0.38), step(0.6, k));
+  return k < 0.45 ? vec3(1.0, 0.74, 0.4) : (k < 0.7 ? vec3(0.45, 0.95, 1.0) : (k < 0.88 ? vec3(1.0, 0.5, 0.82) : vec3(0.72, 0.55, 1.0)));
 }
-const STARS = []; { const r = rng(5); for (let i = 0; i < 40; i++) STARS.push({ x: r() * 460, y: 4 + r() * 60 | 0, p: r() * 6 }); }
+
+void main() {
+  vec2 g = (vW.xz - uGround.xy) / uGround.zw;
+  float wf = texture(uWater, g).r;
+  vec3 c;
+  if (vKind > 2.5) {                                  // 水面：只在水坑里出现
+    if (wf < 0.5) discard;
+    float rp = texture(uRipple, g).r;
+    float rim = 1.0 - smoothstep(0.5, 0.62, wf);
+    o = vec4(vec3(0.025, 0.035, 0.07) + rp * vec3(0.55, 0.65, 0.95) + rim * vec3(0.22, 0.26, 0.4), 1.0);
+    return;
+  }
+  if (vKind > 1.5) { if (wf >= 0.5) discard; c = groundCol(vW.xz, wf); }   // 地面：水坑处是空的
+  else if (vKind > 0.5) c = windows(vUv, vCol);
+  else c = vCol;
+  float f = smoothstep(uFogR.x, uFogR.y, distance(vW, uCam));
+  o = vec4(mix(c, uFog, f), 1.0);
+}`;
+
+const SKY_VS = `#version 300 es
+layout(location=0) in vec2 aP; out vec2 vN;
+void main() { vN = aP; gl_Position = vec4(aP, 0.999, 1.0); }`;
+const SKY_FS = `#version 300 es
+precision highp float;
+in vec2 vN; uniform mat4 uInv; uniform vec3 uCam; uniform float uTime; uniform vec3 uMoon; out vec4 o;
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void main() {
+  vec4 p = uInv * vec4(vN, 1.0, 1.0);
+  vec3 d = normalize(p.xyz / p.w - uCam);
+  vec3 c;
+  if (d.y >= 0.0) {                                   // 现实的天空：灰暗
+    c = mix(vec3(0.05, 0.055, 0.09), vec3(0.012, 0.014, 0.03), pow(d.y, 0.6));
+  } else {                                            // 倒影的天空：有月亮和星星
+    vec3 r = vec3(d.x, -d.y, d.z);
+    c = mix(vec3(0.34, 0.12, 0.4), vec3(0.05, 0.03, 0.16), pow(r.y, 0.5));
+    float m = max(dot(r, uMoon), 0.0);
+    c += vec3(1.0, 0.94, 0.82) * smoothstep(0.99955, 0.9997, m);
+    c += vec3(0.9, 0.7, 0.85) * pow(m, 300.0) * 0.6 + vec3(0.6, 0.35, 0.7) * pow(m, 12.0) * 0.2;
+    float s = h(floor(vec2(atan(r.z, r.x) * 90.0, r.y * 160.0)));
+    if (s > 0.993 && r.y > 0.05) c += vec3(0.85, 0.8, 0.95) * (0.55 + 0.45 * sin(uTime * 2.0 + s * 400.0));
+  }
+  o = vec4(c, 1.0);
+}`;
+
+const GLOW_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aCol; layout(location=2) in vec2 aUv;
+uniform mat4 uVP; out vec2 vUv; out vec3 vCol; out vec3 vW;
+void main() { vUv = aUv; vCol = aCol; vW = aPos; gl_Position = uVP * vec4(aPos, 1.0); }`;
+const GLOW_FS = `#version 300 es
+precision highp float;
+in vec2 vUv; in vec3 vCol; in vec3 vW; uniform vec3 uCam; out vec4 o;
+void main() {
+  float r = length(vUv * 2.0 - 1.0);
+  float a = exp(-r * r * 5.0) * (1.0 - smoothstep(0.7, 1.0, r));
+  float f = smoothstep(38.0, 140.0, distance(vW, uCam));
+  o = vec4(vCol * a * (1.0 - f * 0.8), 1.0);
+}`;
+
+const LINE_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aCol;
+uniform mat4 uVP; out vec3 vCol;
+void main() { vCol = aCol; gl_PointSize = 1.0; gl_Position = uVP * vec4(aPos, 1.0); }`;
+const LINE_FS = `#version 300 es
+precision highp float; in vec3 vCol; out vec4 o; void main() { o = vec4(vCol, 1.0); }`;
+
+function compile(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function program(vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, vs)); gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const info = gl.getActiveUniform(p, i); u[info.name.replace('[0]', '')] = gl.getUniformLocation(p, info.name); }
+  return { p, u };
+}
+const PM = program(MESH_VS, MESH_FS), PS = program(SKY_VS, SKY_FS), PG = program(GLOW_VS, GLOW_FS), PL = program(LINE_VS, LINE_FS);
+
+function makeVAO(data, attrs, stride, dynamic) {
+  const v = gl.createVertexArray(); gl.bindVertexArray(v);
+  const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, data, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+  for (const [loc, size, off] of attrs) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride * 4, off * 4); }
+  gl.bindVertexArray(null);
+  return { v, b, n: data.length / stride };
+}
+const MESH_ATTR = [[0, 3, 0], [1, 3, 3], [2, 2, 6], [3, 1, 8]];
+
+function makeTex() {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+  return t;
+}
+function uploadTex(t, canvas) { gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas); }
 
 // ---------------------------------------------------------------------------
-// 精灵
+// 几何体构建
 // ---------------------------------------------------------------------------
-const P_TOP = ["..hhh..", ".hhhhh.", ".hhffe.", ".hhfff.", "..ccc..", ".ccccc.", "ccccccc", "c.ccc.c", ".ccccc.", ".ccccc.", ".ccccc."];
-const P_LEG_A = ["..l.l..", "..l.l..", "..l.l..", "..b.b.."];
-const P_LEG_B = ["..l.l..", ".l...l.", ".l...l.", ".b...b."];
-const PAL_REAL = { h: '#3d4f86', f: '#e6cdb2', e: '#20203a', c: '#2f3a66', l: '#1a1e34', b: '#0e1020' };
-const PAL_IN = { h: '#7d90ff', f: '#ffe6cc', e: '#20203a', c: '#5c6ad8', l: '#3a3a80', b: '#2a2060' };
-const CAT_SIT = ["......#.#", "......###", "#.....#o#", "#....####", ".#######.", ".#######.", "..#...#.."];
-const CAT_RUN = [".........#.#", "##......####", "..#######o#.", "..#######...", "..#.#...#.#."];
-const PAL_CAT = { '#': '#ffe9a8', o: '#7a4b1f' };
+function Builder() {
+  const a = [];
+  const P = (x, y, z, c, u, v, k) => a.push(x, y, z, c[0], c[1], c[2], u, v, k);
+  const B = {
+    a,
+    vface(ax, az, bx, bz, y0, y1, c, k, uo) {     // 竖直面，按高度细分，倒影晃动时才有弧度
+      const n = Math.max(1, Math.ceil((y1 - y0) / 1.2)), L = Math.hypot(bx - ax, bz - az);
+      for (let i = 0; i < n; i++) {
+        const ya = y0 + (y1 - y0) * i / n, yb = y0 + (y1 - y0) * (i + 1) / n;
+        P(ax, ya, az, c, uo, ya, k); P(bx, ya, bz, c, uo + L, ya, k); P(bx, yb, bz, c, uo + L, yb, k);
+        P(ax, ya, az, c, uo, ya, k); P(bx, yb, bz, c, uo + L, yb, k); P(ax, yb, az, c, uo, yb, k);
+      }
+    },
+    hface(x0, z0, x1, z1, y, c, k = 0) {
+      P(x0, y, z0, c, 0, 0, k); P(x1, y, z0, c, 0, 0, k); P(x1, y, z1, c, 0, 0, k);
+      P(x0, y, z0, c, 0, 0, k); P(x1, y, z1, c, 0, 0, k); P(x0, y, z1, c, 0, 0, k);
+    },
+    box(x0, y0, z0, x1, y1, z1, c, o = {}) {
+      const cs = o.side || mulc(c, 0.7), ct = o.top || mulc(c, 0.85), kf = o.kf || 0, ks = o.ks || 0, s = o.seed || 0;
+      B.vface(x0, z1, x1, z1, y0, y1, c, kf, x0 + s);
+      B.vface(x1, z1, x1, z0, y0, y1, cs, ks, z1 + s * 1.3);
+      B.vface(x0, z0, x0, z1, y0, y1, cs, ks, z0 + s * 1.7);
+      B.vface(x1, z0, x0, z0, y0, y1, mulc(cs, 0.8), 0, 0);
+      B.hface(x0, z0, x1, z1, y1, ct);
+      if (o.bottom) B.hface(x0, z0, x1, z1, y0, ct);
+    },
+  };
+  return B;
+}
 
 // ---------------------------------------------------------------------------
-// 状态
+// 城市布局（固定种子，两个世界共用同一副骨架）
 // ---------------------------------------------------------------------------
-const puddles = [
-  { x: 190, r0: 12, max: 40 }, { x: 262, r0: 20, max: 42 }, { x: 335, r0: 10, max: 40 },
-  { x: 405, r0: 22, max: 44 }, { x: 478, r0: 12, max: 40 }, { x: 548, r0: 21, max: 42 },
-  { x: 620, r0: 11, max: 40 }, { x: 692, r0: 22, max: 42 }, { x: 765, r0: 14, max: 42 },
+const NEON = [[1, .3, .65], [.3, .95, 1], [.7, .45, 1], [1, .78, .3], [1, .38, .32]];
+const LR = rng(7);
+const BLD = [];
+{ let x = -72; while (x < 72) {
+  const w = 4 + LR() * 6, h = 7 + LR() * 15, d = 5 + LR() * 3, z1 = -9 - LR() * 0.8;
+  BLD.push({ x0: x, x1: x + w, z1, z0: z1 - d, h, seed: LR() * 100, tone: LR() });
+  x += w + (LR() < 0.3 ? 0.3 + LR() * 1.2 : 0);
+} }
+const SIGNS = [];
+for (const b of BLD) {
+  if (LR() > 0.6) continue;
+  const vert = LR() < 0.7, col = NEON[LR() * NEON.length | 0], only = LR() < 0.35;   // only: 只在倒影里存在
+  if (vert) { const x = b.x0 + 0.4 + LR() * Math.max(0.1, b.x1 - b.x0 - 1.3), len = 2.5 + LR() * 3.5, y0 = 2.5 + LR() * Math.max(0.5, b.h - len - 4);
+    SIGNS.push({ x0: x, x1: x + 0.45, y0, y1: y0 + len, z: b.z1, col, only }); }
+  else { const w = Math.min(b.x1 - b.x0 - 1, 2.5 + LR() * 2.5), x = b.x0 + 0.5 + LR() * Math.max(0.1, b.x1 - b.x0 - 1 - w), y0 = 1.7 + LR() * 0.6;
+    SIGNS.push({ x0: x, x1: x + w, y0, y1: y0 + 0.5, z: b.z1, col, only }); }
+}
+const TOWERS = [];   // 只在倒影里存在的、更深的城市
+{ let x = -95; while (x < 95) {
+  const w = 6 + LR() * 8, h = 24 + LR() * 32, z1 = -21 - LR() * 6;
+  TOWERS.push({ x0: x, x1: x + w, z1, z0: z1 - 8, h, seed: LR() * 100, tone: LR() });
+  x += w + 1 + LR() * 4;
+} }
+const LAMPS = [
+  { x: -9, z: -5.5, dir: 1, c: [1, .82, .52] }, { x: 5, z: -5.5, dir: 1, c: [.75, .9, 1] },
+  { x: 19, z: -5.5, dir: 1, c: [1, .82, .52] }, { x: -2, z: 4.6, dir: -1, c: [1, .75, .45] },
+  { x: -29, z: -5.5, dir: 1, c: [.75, .9, 1] }, { x: 30, z: 4.6, dir: -1, c: [1, .75, .45] },
 ];
-const LAST = puddles[puddles.length - 1];
-// 天气循环：小雨 → 大雨 → 小雨 → 雨停 → 大雨 ...
-const SCHED = [['light', 24], ['heavy', 16], ['light', 32], ['stop', 22]];
-const WX_NAME = { light: '小雨', heavy: '大雨', stop: '雨停' };
+const LAMP_U = new Float32Array(32), LAMP_C = new Float32Array(24);
+{ const pools = LAMPS.map(L => [L.x, L.z + 1.2 * L.dir, 1, L.c]);
+  pools.push([-16.8, -7.4, 0.8, [.75, .88, 1]], [1.55, -7.2, 0.9, [.55, .95, 1]]);
+  pools.forEach((p, i) => { LAMP_U.set([p[0], p[1], p[2], 0], i * 4); LAMP_C.set(p[3], i * 3); }); }
 
-const S = {}, player = {}, cat = {};
-let drops = [], splashes = [], rings = [], blooms = [];
-const keys = {};
-let started = false;
-
-function reset() {
-  Object.assign(S, { time: 0, wi: 0, wt: 0, rain: 0.28, weather: 'light', scale: 1, touch: 0, camX: 0, flash: 0, gs: [], inG: null });
-  puddles.forEach(p => { p.r = p.r0; });
-  Object.assign(player, { x: 110, dir: 1, walk: 0, mode: 'real', t: 0, sink: 0 });
-  Object.assign(cat, { x: WAYPOINTS[0], wp: 0, state: 'sit', dir: -1, t: 0, startle: false, meowT: 4 });
-  drops = []; splashes = []; rings = []; blooms = [];
-  S.gs = computeGroups();
-  document.getElementById('end').style.opacity = 0;
+function buildWorld(viv) {
+  const B = Builder(), G = [];
+  const glow = (x, y, z, s, c, i) => G.push({ x, y, z, s, c: mulc(c, i) });
+  const wallC = t => viv ? mixc([0.15, 0.085, 0.27], [0.07, 0.11, 0.26], t) : mulc([0.075, 0.08, 0.115], 0.8 + 0.4 * t);
+  for (const b of BLD) {
+    const c = wallC(b.tone);
+    B.box(b.x0, 0, b.z0, b.x1, b.h, b.z1, c, { kf: 1, ks: 1, seed: b.seed, top: viv ? [0.32, 0.2, 0.5] : mulc(c, 0.75), side: mulc(c, 0.72) });
+    if (b.tone < 0.22) { const ax = (b.x0 + b.x1) / 2, az = (b.z0 + b.z1) / 2;
+      B.box(ax - 0.05, b.h, az - 0.05, ax + 0.05, b.h + 2.5, az + 0.05, viv ? [0.4, 0.3, 0.6] : [0.12, 0.12, 0.16]);
+      glow(ax, b.h + 2.6, az, 0.9, [1, 0.3, 0.3], viv ? 0.9 : 0.4); }
+  }
+  for (const s of SIGNS) {
+    if (s.only && !viv) continue;
+    const k = viv ? 1.15 : 0.32;
+    B.box(s.x0, s.y0, s.z, s.x1, s.y1, s.z + 0.3, mulc(s.col, k), { side: mulc(s.col, k * 0.6), bottom: true });
+    glow((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2, s.z + 0.5, Math.max(s.x1 - s.x0, s.y1 - s.y0) * 0.8 + 1, s.col, viv ? 0.55 : 0.12);
+  }
+  if (viv) for (const t of TOWERS) {
+    const c = mixc([0.12, 0.07, 0.24], [0.05, 0.1, 0.24], t.tone);
+    B.box(t.x0, 0, t.z0, t.x1, t.h, t.z1, c, { kf: 1, ks: 1, seed: t.seed, top: [0.3, 0.18, 0.48], side: mulc(c, 0.7) });
+  }
+  // 路灯
+  for (const L of LAMPS) {
+    const pc = viv ? [0.3, 0.22, 0.55] : [0.13, 0.14, 0.2], hz = L.z + 1.2 * L.dir;
+    B.box(L.x - 0.07, 0, L.z - 0.07, L.x + 0.07, 5, L.z + 0.07, pc);
+    B.box(L.x - 0.05, 4.92, Math.min(L.z, hz), L.x + 0.05, 5.02, Math.max(L.z, hz), pc);
+    B.box(L.x - 0.22, 4.78, hz - 0.15, L.x + 0.22, 4.92, hz + 0.15, mulc(L.c, viv ? 1 : 0.8), { bottom: true });
+    glow(L.x, 4.7, hz, viv ? 3.2 : 2.4, L.c, viv ? 0.8 : 0.45);
+    glow(L.x, 4.7, hz, 0.7, [1, 1, 1], viv ? 0.6 : 0.4);
+  }
+  // 公交站雨棚
+  { const fc = viv ? [0.28, 0.2, 0.5] : [0.12, 0.13, 0.18];
+    B.box(-22.3, 2.6, -8.9, -15.7, 2.78, -6.3, fc, { top: viv ? [0.45, 0.35, 0.7] : [0.16, 0.17, 0.22], bottom: true });
+    for (const [x, z] of [[-22, -6.6], [-16, -6.6], [-22, -8.6], [-16, -8.6]]) B.box(x - 0.06, 0, z - 0.06, x + 0.06, 2.6, z + 0.06, fc);
+    B.box(-21.8, 0.3, -8.75, -17.5, 2.45, -8.65, viv ? [0.25, 0.35, 0.55] : [0.09, 0.11, 0.15]);
+    B.box(-17.3, 0.3, -8.8, -16.2, 2.4, -8.6, viv ? [0.85, 0.95, 1] : [0.5, 0.55, 0.62]);
+    glow(-16.75, 1.4, -8.3, 2.6, [0.75, 0.88, 1], viv ? 0.6 : 0.3);
+    B.box(-21.5, 0.42, -8.45, -18, 0.52, -7.95, fc);
+    for (const x of [-21.3, -18.2]) B.box(x - 0.05, 0, -8.3, x + 0.05, 0.42, -8.1, fc);
+    if (viv) for (let i = 0; i < 7; i++) {        // 现实中早已枯掉的花
+      const x = -21.6 + i * 0.85, col = i % 2 ? [1, 0.55, 0.8] : [1, 0.85, 0.45];
+      B.box(x, 2.78, -7.9, x + 0.32, 2.98, -7.55, [0.25, 0.45, 0.3]);
+      B.box(x + 0.04, 2.98, -7.85, x + 0.28, 3.22, -7.6, col);
+      glow(x + 0.16, 3.15, -7.72, 0.8, col, 0.6);
+    }
+  }
+  // 自动售货机
+  B.box(1, 0, -8.7, 2.1, 1.9, -7.9, viv ? [0.55, 0.95, 1] : [0.28, 0.34, 0.42]);
+  B.box(1.15, 1.0, -7.9, 1.95, 1.7, -7.84, viv ? [1, 0.4, 0.7] : [0.2, 0.2, 0.28]);
+  glow(1.55, 1.2, -7.5, 2.4, [0.55, 0.95, 1], viv ? 0.55 : 0.2);
+  // 河边栏杆
+  { const rc = viv ? [0.5, 0.42, 0.85] : [0.16, 0.17, 0.24];
+    for (let x = -72; x <= 72; x += 1.6) B.box(x - 0.05, 0, 6.25, x + 0.05, 1.0, 6.35, rc);
+    B.box(-72, 0.95, 6.26, 72, 1.03, 6.34, rc); B.box(-72, 0.5, 6.27, 72, 0.55, 6.33, rc); }
+  return { mesh: makeVAO(new Float32Array(B.a), MESH_ATTR, 9), glows: G };
 }
+const REAL = buildWorld(false), REF = buildWorld(true);
+
+// 地面和水面
+let GROUND, WATER;
+{ const g = Builder(); g.hface(-1500, -1500, 1500, 1500, 0, [0, 0, 0], 2); GROUND = makeVAO(new Float32Array(g.a), MESH_ATTR, 9);
+  const w = Builder(); w.hface(GX0, GZ0, GX0 + GW, GZ0 + GH, 0, [0, 0, 0], 3); WATER = makeVAO(new Float32Array(w.a), MESH_ATTR, 9); }
+
+// 角色和小猫
+function avatarMeshes(pal) {
+  const b = Builder();
+  b.box(-0.28, 0.75, -0.18, 0.28, 1.4, 0.18, pal.coat, { bottom: true });
+  b.box(-0.22, 1.38, -0.2, 0.22, 1.48, 0.2, pal.scarf);
+  b.box(-0.16, 1.48, -0.15, 0.16, 1.8, 0.15, pal.skin);
+  b.box(-0.18, 1.68, -0.18, 0.18, 1.88, 0.16, pal.hood);
+  b.box(-0.18, 1.45, -0.2, 0.18, 1.88, -0.1, pal.hood);
+  b.box(-0.1, 1.6, 0.15, -0.04, 1.66, 0.16, pal.eye); b.box(0.04, 1.6, 0.15, 0.1, 1.66, 0.16, pal.eye);
+  const l = Builder(); l.box(-0.09, 0, -0.09, 0.09, 0.78, 0.09, pal.leg, { bottom: true });
+  return { body: makeVAO(new Float32Array(b.a), MESH_ATTR, 9), leg: makeVAO(new Float32Array(l.a), MESH_ATTR, 9) };
+}
+const AV_REAL = avatarMeshes({ coat: [0.16, 0.2, 0.36], skin: [0.8, 0.68, 0.58], hood: [0.13, 0.16, 0.3], scarf: [0.85, 0.6, 0.25], eye: [0.05, 0.05, 0.1], leg: [0.08, 0.09, 0.15] });
+const AV_IN = avatarMeshes({ coat: [0.35, 0.42, 0.9], skin: [1, 0.88, 0.78], hood: [0.3, 0.34, 0.8], scarf: [1, 0.78, 0.35], eye: [0.1, 0.08, 0.2], leg: [0.2, 0.2, 0.5] });
+let CAT_MESH;
+{ const b = Builder(), c = [1, 0.9, 0.6], e = [0.45, 0.25, 0.08];
+  b.box(-0.15, 0.18, -0.35, 0.15, 0.45, 0.25, c, { bottom: true });
+  b.box(-0.15, 0.35, 0.2, 0.15, 0.62, 0.48, c, { bottom: true });
+  b.box(-0.14, 0.62, 0.3, -0.06, 0.72, 0.38, c); b.box(0.06, 0.62, 0.3, 0.14, 0.72, 0.38, c);
+  b.box(-0.1, 0.5, 0.48, -0.04, 0.55, 0.49, e); b.box(0.04, 0.5, 0.48, 0.1, 0.55, 0.49, e);
+  b.box(-0.04, 0.3, -0.42, 0.04, 0.85, -0.34, c);
+  for (const [x, z] of [[-0.1, -0.28], [0.1, -0.28], [-0.1, 0.16], [0.1, 0.16]]) b.box(x - 0.04, 0, z - 0.04, x + 0.04, 0.2, z + 0.04, c);
+  CAT_MESH = makeVAO(new Float32Array(b.a), MESH_ATTR, 9); }
+
+// 天空（一个全屏三角形）
+const SKY = makeVAO(new Float32Array([-1, -1, 3, -1, -1, 3]), [[0, 2, 0]], 2);
+
+// 动态缓冲：光晕、雨丝、雨花
+const MAXG = 400, GLOWBUF = new Float32Array(MAXG * 6 * 8);
+const GLOWVAO = makeVAO(GLOWBUF, [[0, 3, 0], [2, 2, 3], [1, 3, 5]], 8, true);
+const NDROP = 1500, RAINBUF = new Float32Array(NDROP * 2 * 6);
+const RAINVAO = makeVAO(RAINBUF, [[0, 3, 0], [1, 3, 3]], 6, true);
+const NSPARK = 900, SPARKBUF = new Float32Array(NSPARK * 6);
+const SPARKVAO = makeVAO(SPARKBUF, [[0, 3, 0], [1, 3, 3]], 6, true);
 
 // ---------------------------------------------------------------------------
-// 水坑与连通
+// 水坑（用一张贴图记录哪里有水，相邻的水坑会自然融合在一起）
 // ---------------------------------------------------------------------------
-function computeGroups() {
-  const gs = []; let g = null;
-  for (const p of puddles) {
-    p.g = null;
-    if (p.r < 2.5) continue;
-    const a = p.x - p.r, b = p.x + p.r;
-    if (g && a <= g.max + 0.5) { g.max = Math.max(g.max, b); g.ps.push(p); g.hg = Math.max(g.hg, p.r * 0.3); }
-    else { g = { min: a, max: b, ps: [p], hg: p.r * 0.3 }; gs.push(g); }
-    p.g = g;
+const WC = document.createElement('canvas'); WC.width = CW; WC.height = CH;
+const wc = WC.getContext('2d', { willReadFrequently: true });
+const RCV = document.createElement('canvas'); RCV.width = CW; RCV.height = CH;
+const rctx = RCV.getContext('2d');
+const waterTex = makeTex(), rippleTex = makeTex();
+
+const PUD = [
+  { x: -18, z: -3.2, b: 2.3, m: 4.6 }, { x: -11, z: 0.2, b: 1.8, m: 4.6 }, { x: -4, z: -2.4, b: 2.5, m: 4.8 },
+  { x: 3, z: 0.8, b: 1.7, m: 4.6 }, { x: 10, z: -1.6, b: 2.6, m: 4.8 }, { x: 17.5, z: 2.2, b: 1.8, m: 4.5 },
+  { x: 24, z: 6.6, b: 1.8, m: 3.8 },
+];
+{ const r = rng(31);
+  for (const p of PUD) { p.subs = [{ dx: 0, dz: 0, k: 1 }];
+    for (let i = 0; i < 3; i++) p.subs.push({ dx: (r() - 0.5) * 1.1, dz: (r() - 0.5) * 0.7, k: 0.55 + r() * 0.3 }); } }
+const CAT_WPS = [1, 2, 4, 6];    // 小猫依次停留的水坑，最后一个在栏杆外
+
+let puddles = [], WD = null;
+function drawWater() {
+  wc.globalCompositeOperation = 'source-over'; wc.fillStyle = '#000'; wc.fillRect(0, 0, CW, CH);
+  wc.globalCompositeOperation = 'lighter';
+  for (const p of puddles) for (const s of p.subs) {
+    const R = 2 * p.r * s.k * PPU; if (R < 1) continue;
+    const cx = (p.x + s.dx * p.r - GX0) * PPU, cz = (p.z + s.dz * p.r - GZ0) * PPU;
+    const g = wc.createRadialGradient(cx, cz, 0, cx, cz, R);
+    g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    wc.fillStyle = g; wc.fillRect(cx - R, cz - R, 2 * R, 2 * R);
   }
-  // 最后一个水坑足够大、碰到河边时，倒影世界里会多出一座桥，通往对岸
-  for (const g of gs) { g.bridge = g.ps.includes(LAST) && LAST.r >= 36; g.wmax = g.bridge ? 975 : g.max; }
-  return gs;
+  wc.globalCompositeOperation = 'source-over';
+  uploadTex(waterTex, WC);
 }
-function groupAt(x) { for (const g of S.gs) if (x >= g.min - 1 && x <= g.wmax + 1) return g; return null; }
-function puddleAt(x, pad) { for (const p of puddles) if (p.r >= 2.5 && Math.abs(x - p.x) < p.r + pad) return p; return null; }
-function inPuddle(wx, y) {
-  for (const p of puddles) {
-    if (p.r < 2.5) continue;
-    const dx = (wx - p.x) / p.r, dy = (y - YP) / (p.r * 0.3);
-    if (dx * dx + dy * dy < 1) return true;
-  }
-  return false;
+function readWater() { WD = wc.getImageData(0, 0, CW, CH).data; }
+function fieldAt(x, z) {
+  const ix = Math.floor((x - GX0) * PPU), iz = Math.floor((z - GZ0) * PPU);
+  if (!WD || ix < 0 || iz < 0 || ix >= CW || iz >= CH) return 0;
+  return WD[(iz * CW + ix) * 4] / 255;
 }
-function updateWeather(dt) {
-  S.wt += dt;
-  if (S.wt > SCHED[S.wi][1]) { S.wt = 0; S.wi = S.wi + 1 >= SCHED.length ? 1 : S.wi + 1; }
-  S.weather = SCHED[S.wi][0];
-  const target = { heavy: 1, light: 0.28, stop: 0 }[S.weather];
-  S.rain += (target - S.rain) * Math.min(1, dt * 0.8);
-}
-function updatePuddles(dt) {
-  for (const p of puddles) {
-    let dr;
-    if (S.rain > 0.65) dr = 3.2 * S.rain;     // 大雨：水坑迅速变大、连成一片
-    else if (S.rain > 0.08) dr = 0.12;        // 小雨：几乎不变
-    else dr = -2.2;                           // 雨停：慢慢变干
-    p.r = clamp(p.r + dr * dt, 0, p.max);
-  }
-}
-const calm = () => S.rain < 0.6;
-function canEnter() {
-  if (player.mode !== 'real' || !calm()) return false;
-  const p = puddleAt(player.x, 0);
-  return !!p && p.r >= 8 && Math.abs(player.x - p.x) < p.r - 4;
+function connectedPuddles(x, z) {   // 和 (x, z) 连在一起的所有水坑
+  const st = 2, gw = CW / st | 0, gh = CH / st | 0, seen = new Uint8Array(gw * gh);
+  const at = (i, j) => WD[((j * st) * CW + i * st) * 4] >= 128;
+  const i0 = Math.floor((x - GX0) * PPU / st), j0 = Math.floor((z - GZ0) * PPU / st);
+  if (i0 < 0 || j0 < 0 || i0 >= gw || j0 >= gh || !at(i0, j0)) return [];
+  const q = [i0 + j0 * gw]; seen[q[0]] = 1;
+  while (q.length) { const c = q.pop(), i = c % gw, j = c / gw | 0;
+    for (const [a, b] of [[i + 1, j], [i - 1, j], [i, j + 1], [i, j - 1]]) {
+      if (a < 0 || b < 0 || a >= gw || b >= gh) continue; const k = a + b * gw;
+      if (!seen[k] && at(a, b)) { seen[k] = 1; q.push(k); } } }
+  return puddles.filter(p => { const i = Math.floor((p.x - GX0) * PPU / st), j = Math.floor((p.z - GZ0) * PPU / st);
+    return i >= 0 && j >= 0 && i < gw && j < gh && seen[i + j * gw]; });
 }
 
 // ---------------------------------------------------------------------------
@@ -266,7 +527,6 @@ function initAudio() {
   const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 500;
   rainGain = AC.createGain(); rainGain.gain.value = 0;
   src.connect(hp); hp.connect(rainGain); rainGain.connect(lp); src.start();
-  // 很轻的底噪和弦
   const pad = AC.createGain(); pad.gain.value = 0.018; pad.connect(lp);
   for (const f of [110, 164.8, 220.6]) { const o = AC.createOscillator(); o.type = 'sine'; o.frequency.value = f; o.connect(pad); o.start(); }
   AC.noiseBuf = buf;
@@ -302,468 +562,327 @@ function sMeow(pan) {
 }
 
 // ---------------------------------------------------------------------------
-// 更新
+// 状态
 // ---------------------------------------------------------------------------
-function startRise() { player.mode = 'rising'; player.t = 0; }
+const SCHED = [['light', 18], ['heavy', 14], ['light', 34]];   // 小雨 → 大雨 → 小雨 → 大雨 ...
+const WX_NAME = { light: '小雨', heavy: '大雨' };
+const FOG_REAL = { c: [0.035, 0.04, 0.07], r: [34, 90] }, FOG_REF = { c: [0.16, 0.08, 0.26], r: [38, 120] };
+const CAM_H = 17, CAM_D = 19;   // 镜头高度与距离
+const BLOOM_C = [[1, .45, .75], [.45, .95, 1], [1, .85, .45], [.75, .6, 1]];
+const S = {}, P = {}, CAT = {}, keys = {};
+let rings = [], started = false;
+const drops = new Float32Array(NDROP * 3);
+const sp = { x: new Float32Array(NSPARK), y: new Float32Array(NSPARK), z: new Float32Array(NSPARK), vx: new Float32Array(NSPARK),
+  vy: new Float32Array(NSPARK), vz: new Float32Array(NSPARK), age: new Float32Array(NSPARK), life: new Float32Array(NSPARK),
+  r: new Float32Array(NSPARK), g: new Float32Array(NSPARK), b: new Float32Array(NSPARK), next: 0 };
+const endEl = document.getElementById('end'), flashEl = document.getElementById('flash'), wxEl = document.getElementById('wx');
 
-function update(rdt) {
-  const waiting = keys.Space && (player.mode === 'real' || player.mode === 'inside');
-  S.scale += ((waiting ? 4 : 1) - S.scale) * Math.min(1, rdt * 5);
-  const dt = rdt * S.scale;
-  S.time += rdt;
-  updateWeather(dt);
-  updatePuddles(dt);
-  S.gs = computeGroups();
-  S.touch = Math.max(0, S.touch - rdt * 0.8);
-
-  const mv = (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0);
-  const canMove = player.mode === 'real' || player.mode === 'inside';
-  if (canMove && mv) { player.dir = mv; player.walk += rdt * 8; } else player.walk = 0;
-
-  if (player.mode === 'real') {
-    const sheltered = player.x > SHELTER[0] && player.x < SHELTER[1];
-    const sp = S.rain > 0.65 && !sheltered ? 26 : 42;   // 大雨里走得慢
-    player.x = clamp(player.x + mv * sp * rdt, 16, RAIL - 6);
-  } else if (player.mode === 'diving') {
-    player.t += rdt;
-    player.sink = Math.min(16, player.t * 22);
-    S.flash = player.t > 0.6 ? (player.t - 0.6) / 0.45 : 0;
-    if (player.t >= 1.05) { player.mode = 'inside'; player.t = 0; player.sink = 0; S.flash = 1; }
-  } else if (player.mode === 'inside') {
-    player.t += rdt;
-    S.flash = Math.max(0, S.flash - rdt * 1.3);
-    player.x += mv * 40 * rdt;
-    const g = groupAt(player.x);
-    S.inG = g;
-    if (!g || g.wmax - g.min < 14) startRise();          // 水坑干了，被送回现实
-    else player.x = clamp(player.x, g.min + 3, g.wmax - 3);  // 边界就是水坑的形状
-    if (cat.wp === WAYPOINTS.length - 1 && cat.state === 'sit' && Math.abs(player.x - cat.x) < 16) {
-      player.mode = 'end'; player.t = 0; sMeow(0); tone('sine', 660, 990, 1.6, 0.08);
-    }
-  } else if (player.mode === 'rising') {
-    player.t += rdt;
-    if (player.t < 0.5) S.flash = player.t / 0.5;
-    else {
-      if (player.x > RAIL - 10) player.x = RAIL - 10;
-      player.sink = 16 * Math.max(0, 1 - (player.t - 0.5) / 0.6);
-      S.flash = Math.max(0, 1 - (player.t - 0.5) * 1.6);
-    }
-    if (player.t >= 1.15) { player.mode = 'real'; player.sink = 0; S.flash = 0; }
-  } else if (player.mode === 'end') {
-    player.t += rdt;
-    if (player.t > 1.5) document.getElementById('end').style.opacity = 1;
-  }
-
-  // 镜头
-  const tx = clamp(player.x - 150, 0, WORLD - W);
-  S.camX += (tx - S.camX) * Math.min(1, rdt * 4);
-
-  updateCat(rdt);
-  updateRain(rdt);
-  updateRings(rdt);
-  updateBlooms(rdt);
-
-  if (AC) {
-    const t = AC.currentTime, inside = isInsideView();
-    rainGain.gain.setTargetAtTime(muted ? 0 : 0.03 + S.rain * 0.2, t, 0.6);
-    lp.frequency.setTargetAtTime(inside ? 650 : 7500, t, 0.25);   // 进入倒影，声音变闷
-    master.gain.setTargetAtTime(muted ? 0 : 0.8, t, 0.1);
-  }
-  document.getElementById('wx').textContent = WX_NAME[S.weather] + (S.scale > 1.5 ? '　· 等待中' : '');
-}
-
-function updateCat(dt) {
-  cat.t += dt;
-  const last = cat.wp >= WAYPOINTS.length - 1;
-  if (cat.state === 'sit') {
-    const near = Math.abs(player.x - cat.x) < 48 && player.x <= cat.x + 40;
-    if ((near || cat.startle) && !last && player.mode !== 'end') {
-      cat.wp++; cat.state = 'run'; cat.dir = Math.sign(WAYPOINTS[cat.wp] - cat.x) || 1;
-      if (cat.startle) sMeow(clamp((cat.x - player.x) / 200, -1, 1));
-    }
-    cat.startle = false;
-    cat.meowT -= dt;
-    if (cat.meowT <= 0) {
-      cat.meowT = 8 + Math.random() * 6;
-      if (Math.abs(player.x - cat.x) > 90 && player.mode !== 'end') sMeow(clamp((cat.x - player.x) / 200, -1, 1));
-    }
-  } else {
-    const tx = WAYPOINTS[cat.wp], step = 75 * dt;
-    if (Math.abs(tx - cat.x) <= step) { cat.x = tx; cat.state = 'sit'; cat.dir = -1; }
-    else cat.x += Math.sign(tx - cat.x) * step;
-  }
-}
-
-function newDrop(anyY) {
-  return { x: Math.random() * (W + 60) - 10, y: anyY ? Math.random() * H : -Math.random() * 30,
-    v: 240 + Math.random() * 120, l: 3 + (Math.random() * 4 | 0), land: BACK + Math.random() * 40 };
-}
-function updateRain(dt) {
-  const target = Math.round(S.rain * 240);
-  while (drops.length < target) drops.push(newDrop(drops.length < 5));
-  if (drops.length > target) drops.length = target;
-  const cam = S.camX, s0 = SHELTER[0] - cam, s1 = SHELTER[1] - cam;
-  for (const d of drops) {
-    d.y += d.v * dt; d.x -= d.v * 0.08 * dt;
-    let landY = null;
-    if (d.x > s0 && d.x < s1 && d.y >= 91 && d.y < 96) landY = 91;      // 落在雨棚上
-    else if (d.y >= d.land) landY = d.land;
-    if (landY !== null) {
-      if (splashes.length < 200) splashes.push({ x: d.x, y: landY, t: 0 });
-      Object.assign(d, newDrop(false));
-    }
-  }
-  for (const s of splashes) s.t += dt;
-  splashes = splashes.filter(s => s.t < 0.18);
-}
-
-function updateRings(dt) {
-  // 雨点落在水坑上的小涟漪
-  const visible = puddles.filter(p => p.r >= 2.5 && p.x + p.r > S.camX && p.x - p.r < S.camX + W);
-  let n = S.rain * 38 * dt;
-  while (visible.length && (n >= 1 || Math.random() < n)) {
-    n -= 1;
-    const p = visible[Math.random() * visible.length | 0];
-    rings.push({ x: p.x + (Math.random() * 2 - 1) * p.r * 0.8, y: YP + (Math.random() * 2 - 1) * p.r * 0.15,
-      delay: 0, age: 0, life: 0.6, maxr: 2 + Math.random() * 4, big: false });
-  }
-  for (const r of rings) { if (r.delay > 0) r.delay -= dt; else r.age += dt; }
-  rings = rings.filter(r => r.age < r.life);
-}
-
-function updateBlooms(dt) {
-  if (!isInsideView()) { blooms.length = 0; return; }
-  const g = S.inG;
-  const lo = g ? Math.max(g.min, S.camX - 10) : S.camX, hi = g ? Math.min(g.wmax, S.camX + W + 10) : S.camX + W;
-  let n = (0.6 + S.rain * 22) * dt;
-  const COLS = ['#ff6fb5', '#6ff3ff', '#ffd36f', '#b98bff'];
-  while (hi > lo && (n >= 1 || Math.random() < n)) {
-    n -= 1;
-    const col = COLS[Math.random() * COLS.length | 0], sparks = [];
-    const k = 4 + (Math.random() * 5 | 0);
-    for (let i = 0; i < k; i++) sparks.push({ x: 0, y: 0, vx: (Math.random() - 0.5) * 34, vy: -(25 + Math.random() * 65) });
-    blooms.push({ x: lo + Math.random() * (hi - lo), y: FEET + 3 + Math.random() * 25, age: 0, life: 1.1 + Math.random() * 0.5, col, sparks });
-  }
-  for (const b of blooms) {
-    b.age += dt;
-    for (const s of b.sparks) { s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 60 * dt; }
-  }
-  blooms = blooms.filter(b => b.age < b.life);
+function reset() {
+  Object.assign(S, { time: 0, frame: 0, wi: 0, wt: 0, rain: 0.3, weather: 'light', scale: 1, touch: 0, theta: 0,
+    tx: -19, tz: -7.7, camR: [1, 0], camF: [0, -1] });
+  puddles = PUD.map(p => ({ ...p, r: p.b }));
+  Object.assign(P, { x: -19, z: -7.7, face: 0, walk: 0, mode: 'real', t: 0, d: 0 });
+  const c0 = PUD[CAT_WPS[0]];
+  Object.assign(CAT, { wp: 0, x: c0.x, z: c0.z, face: 0, state: 'sit', t: 0, meow: 6, startle: false });
+  rings = [];
+  sp.life.fill(0); sp.age.fill(1);
+  for (let i = 0; i < NDROP; i++) { drops[i * 3] = -19 + (Math.random() - 0.5) * 52; drops[i * 3 + 1] = Math.random() * 16; drops[i * 3 + 2] = -15 + Math.random() * 23.5; }
+  drawWater(); readWater();
+  endEl.style.opacity = 0;
+  update(0); 
 }
 
 // ---------------------------------------------------------------------------
 // 动作
 // ---------------------------------------------------------------------------
-function touchWater() {
-  if (player.mode === 'inside') {
-    // 在倒影里，从下面碰一下水面
-    blooms.push({ x: player.x, y: FEET + 2, age: 0, life: 1.6, col: '#ffffff', sparks: [], big: true });
-    S.touch = 1; sDrip(); return;
+const canEnter = () => P.mode === 'real' && S.rain < 0.6 && fieldAt(P.x, P.z) >= 0.55;
+function addRing(x, z, r0, r1, life, w, delay = 0, big = false) { rings.push({ x, z, r0, r1, life, w, delay, age: 0, big }); }
+function bloom(x, z, n, big) {
+  const col = BLOOM_C[Math.random() * BLOOM_C.length | 0];
+  for (let k = 0; k < n; k++) {
+    const i = sp.next; sp.next = (sp.next + 1) % NSPARK;
+    const s = big ? 3 : 1.3;
+    sp.x[i] = x; sp.y[i] = 0; sp.z[i] = z;
+    sp.vx[i] = (Math.random() - 0.5) * s; sp.vz[i] = (Math.random() - 0.5) * s; sp.vy[i] = (big ? 4 : 2.5) + Math.random() * (big ? 5 : 4);
+    sp.age[i] = 0; sp.life[i] = 0.8 + Math.random() * 0.6;
+    const c = big ? [1, 1, 1] : col; sp.r[i] = c[0]; sp.g[i] = c[1]; sp.b[i] = c[2];
   }
-  if (player.mode !== 'real') return;
-  const p = puddleAt(player.x, 6);
-  if (!p) return;
-  const g = p.g;
-  // 涟漪沿着相连的水传开
-  rings.push({ x: player.x, y: YP, delay: 0, age: 0, life: 1.6, maxr: 60, big: true });
-  for (const q of g.ps) if (Math.abs(q.x - player.x) > 8)
-    rings.push({ x: q.x, y: YP, delay: Math.abs(q.x - player.x) / 110, age: 0, life: 1.6, maxr: 60, big: true });
-  S.touch = 1; sDrip();
-  setTimeout(() => sDrip(), 260);
-  if (cat.state === 'sit' && cat.x >= g.min && cat.x <= g.max) cat.startle = true;  // 惊动小猫
 }
 function tryEnter() {
-  if (player.mode !== 'real') return;
+  if (P.mode !== 'real') return;
   if (canEnter()) {
-    player.mode = 'diving'; player.t = 0; sPlop();
-    for (let i = 0; i < 3; i++) rings.push({ x: player.x, y: YP, delay: i * 0.15, age: 0, life: 1.4, maxr: 60, big: true });
-  } else if (puddleAt(player.x, 0)) {
-    // 雨太大，水面是碎的，只能踩出一脚水花
+    P.mode = 'sinking'; P.t = 0; sPlop();
+    for (let i = 0; i < 3; i++) addRing(P.x, P.z, 0.2, 5, 1.8, 0.9, i * 0.18, true);
+  } else if (fieldAt(P.x, P.z) >= 0.5) {     // 雨太大，水面是碎的，只溅起一脚水
     sSplash();
-    for (let i = 0; i < 14; i++) splashes.push({ x: player.x - S.camX + (Math.random() - 0.5) * 12, y: FEET - Math.random() * 6, t: 0 });
+    for (let i = 0; i < 6; i++) addRing(P.x + (Math.random() - 0.5), P.z + (Math.random() - 0.5) * 0.6, 0.1, 0.8, 0.5, 0.8);
   }
+}
+function exitInside() {
+  if (P.mode !== 'inside') return;
+  P.mode = 'unflipping'; P.t = 0; sDrip();
+  addRing(P.x, P.z, 0.2, 4, 1.5, 0.8, 0, true);
+}
+function touchWater() {
+  if (P.mode === 'inside') {
+    addRing(P.x, P.z, 0.2, 6, 2, 1, 0, true); bloom(P.x, P.z, 24, true); S.touch = 1; sDrip(); return;
+  }
+  if (P.mode !== 'real' || fieldAt(P.x, P.z) < 0.5) return;
+  // 涟漪沿着相连的水传开
+  addRing(P.x, P.z, 0.2, 6, 2, 1, 0, true);
+  const group = connectedPuddles(P.x, P.z);
+  for (const p of group) { const d = Math.hypot(p.x - P.x, p.z - P.z); if (d > 1.5) addRing(p.x, p.z, 0.2, 5, 2, 0.9, d / 9, true); }
+  S.touch = 1; sDrip(); setTimeout(sDrip, 260);
+  const cp = PUD[CAT_WPS[CAT.wp]];
+  if (CAT.state === 'sit' && group.some(p => p.x === cp.x && p.z === cp.z)) CAT.startle = true;   // 惊动小猫
+}
+
+// ---------------------------------------------------------------------------
+// 更新
+// ---------------------------------------------------------------------------
+function update(rdt) {
+  const waiting = keys.ShiftLeft || keys.ShiftRight;
+  S.scale += ((waiting ? 4 : 1) - S.scale) * Math.min(1, rdt * 5);
+  const dt = rdt * S.scale;
+  S.time += rdt; S.frame++;
+
+  // 天气与水坑
+  S.wt += dt;
+  if (S.wt > SCHED[S.wi][1]) { S.wt = 0; S.wi = S.wi + 1 >= SCHED.length ? 1 : S.wi + 1; }
+  S.weather = SCHED[S.wi][0];
+  S.rain += ((S.weather === 'heavy' ? 1 : 0.3) - S.rain) * Math.min(1, dt * 0.7);
+  for (const p of puddles) {
+    if (S.rain > 0.65) p.r = Math.min(p.m, p.r + 0.32 * dt * S.rain);   // 大雨：水坑变大、连成一片
+    else p.r = Math.max(p.b, p.r - 0.06 * dt);                         // 小雨：慢慢缩回去
+  }
+  if (S.frame % 2 === 0) drawWater();
+  if (S.frame % 4 === 0) readWater();
+  S.touch = Math.max(0, S.touch - rdt * 0.7);
+
+  // 移动（方向跟着镜头走，翻转后左右也跟着翻转）
+  const ix = (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0);
+  const iy = (keys.ArrowUp || keys.KeyW ? 1 : 0) - (keys.ArrowDown || keys.KeyS ? 1 : 0);
+  if ((P.mode === 'real' || P.mode === 'inside') && (ix || iy)) {
+    let mx = ix * S.camR[0] + iy * S.camF[0], mz = ix * S.camR[1] + iy * S.camF[1];
+    const l = Math.hypot(mx, mz); mx /= l; mz /= l;
+    const sheltered = P.x > -22 && P.x < -16 && P.z < -6.4;
+    const spd = P.mode === 'real' && S.rain > 0.65 && !sheltered ? 2.8 : 4.2;
+    const nx = P.x + mx * spd * rdt, nz = P.z + mz * spd * rdt;
+    if (P.mode === 'real') { P.x = clamp(nx, -36, 34); P.z = clamp(nz, -8.4, 5.9); }
+    else {   // 倒影世界的边界就是水坑的形状
+      if (fieldAt(nx, P.z) >= 0.5) P.x = nx;
+      if (fieldAt(P.x, nz) >= 0.5) P.z = nz;
+    }
+    P.face = Math.atan2(mx, mz); P.walk += rdt * 9;
+  } else P.walk = 0;
+
+  // 进入与离开
+  switch (P.mode) {
+    case 'sinking': P.t += rdt; P.d = Math.min(1.9, P.t * 3.8); if (P.t >= 0.55) { P.mode = 'flipping'; P.t = 0; } break;
+    case 'flipping': P.t += rdt; S.theta = Math.PI * ease(Math.min(1, P.t / 1.6));
+      if (P.t >= 1.6) { P.mode = 'inside'; P.t = 0; S.theta = Math.PI; } break;
+    case 'inside': P.t += rdt;
+      if (fieldAt(P.x, P.z) < 0.5) exitInside();                       // 水坑干了，被送回现实
+      if (CAT.wp === CAT_WPS.length - 1 && CAT.state === 'sit' && Math.hypot(P.x - CAT.x, P.z - CAT.z) < 1.8) {
+        P.mode = 'end'; P.t = 0; sMeow(0); tone('sine', 660, 990, 1.6, 0.08); }
+      break;
+    case 'unflipping': P.t += rdt; S.theta = Math.PI * (1 - ease(Math.min(1, P.t / 1.4)));
+      if (P.t >= 1.4) { P.mode = 'rising'; P.t = 0; S.theta = 0; P.x = clamp(P.x, -36, 34); P.z = clamp(P.z, -8.4, 5.9); } break;
+    case 'rising': P.t += rdt; P.d = Math.max(0, 1.9 - P.t * 3.8); if (P.d <= 0) { P.mode = 'real'; P.d = 0; } break;
+    case 'end': P.t += rdt; if (P.t > 1.5) endEl.style.opacity = 1; break;
+  }
+
+  // 镜头：绕着水面翻转
+  const k = Math.min(1, rdt * 3);
+  S.tx += (P.x - S.tx) * k; S.tz += (P.z - S.tz) * k;
+  const th = S.theta, s = Math.sin(th), c = Math.cos(th);
+  const tgt = [clamp(S.tx, -30, 30), 1.0 * c, S.tz - 2.5];
+  S.eye = [tgt[0] - CAM_H * s, tgt[1] + CAM_H * c, tgt[2] + CAM_D];
+  S.view = m4.look(S.eye, tgt, [-s, c, 0]);
+  S.VP = m4.mul(m4.persp(38 * Math.PI / 180, W / H, 0.3, 240), S.view);
+  const v = S.view;
+  const rl = Math.hypot(v[0], v[8]), fl = Math.hypot(v[2], v[10]);
+  if (rl > 0.2) S.camR = [v[0] / rl, v[8] / rl];
+  if (fl > 0.2) S.camF = [-v[2] / fl, -v[10] / fl];
+  flashEl.style.opacity = Math.max(0, 1 - Math.abs(th - Math.PI / 2) / 0.35) * 0.75;
+
+  updateCat(rdt);
+  updateRain(dt);
+  for (const r of rings) { if (r.delay > 0) r.delay -= rdt; else r.age += rdt; }
+  rings = rings.filter(r => r.age < r.life);
+  for (let i = 0; i < NSPARK; i++) { if (sp.age[i] >= sp.life[i]) continue;
+    sp.age[i] += dt; sp.x[i] += sp.vx[i] * dt; sp.y[i] += sp.vy[i] * dt; sp.z[i] += sp.vz[i] * dt; sp.vy[i] -= 5 * dt; }
+
+  if (AC) {
+    const t = AC.currentTime, below = S.eye[1] < 0;
+    rainGain.gain.setTargetAtTime(muted ? 0 : 0.03 + S.rain * 0.2, t, 0.6);
+    lp.frequency.setTargetAtTime(below ? 650 : 7500, t, 0.25);      // 进入倒影，声音变闷
+    master.gain.setTargetAtTime(muted ? 0 : 0.8, t, 0.1);
+  }
+  wxEl.textContent = WX_NAME[S.weather] + (S.scale > 1.5 ? '　· 等待中' : '');
+}
+
+function updateCat(dt) {
+  CAT.t += dt;
+  const last = CAT.wp >= CAT_WPS.length - 1, pan = clamp((CAT.x - P.x) / 20, -1, 1) * (S.eye && S.eye[1] < 0 ? -1 : 1);
+  if (CAT.state === 'sit') {
+    const near = Math.hypot(P.x - CAT.x, P.z - CAT.z) < 3.6;
+    if ((near || CAT.startle) && !last && P.mode !== 'end') { CAT.wp++; CAT.state = 'run'; sMeow(pan); }
+    CAT.startle = false;
+    CAT.meow -= dt;
+    if (CAT.meow <= 0) { CAT.meow = 9 + Math.random() * 5; if (Math.hypot(P.x - CAT.x, P.z - CAT.z) > 12 && P.mode !== 'end') sMeow(pan); }
+    const want = Math.atan2(P.x - CAT.x, P.z - CAT.z);
+    CAT.face += Math.atan2(Math.sin(want - CAT.face), Math.cos(want - CAT.face)) * Math.min(1, dt * 2);
+  } else {
+    const tp = PUD[CAT_WPS[CAT.wp]], dx = tp.x - CAT.x, dz = tp.z - CAT.z, d = Math.hypot(dx, dz), st = 6.5 * dt;
+    if (d <= st) { CAT.x = tp.x; CAT.z = tp.z; CAT.state = 'sit'; }
+    else { CAT.x += dx / d * st; CAT.z += dz / d * st; CAT.face = Math.atan2(dx, dz); }
+  }
+}
+
+function updateRain(dt) {
+  const n = Math.floor(S.rain * NDROP), cx = S.tx;
+  for (let i = 0; i < n; i++) {
+    let x = drops[i * 3], y = drops[i * 3 + 1] - 22 * dt, z = drops[i * 3 + 2];
+    if (x < cx - 26) x += 52; else if (x > cx + 26) x -= 52;
+    if (y <= 0) {
+      if (fieldAt(x, z) >= 0.5) {          // 雨点落进水坑：水面一圈涟漪，倒影里开一朵花
+        addRing(x, z, 0.05, 0.5, 0.45, 0.7);
+        if (Math.random() < 0.3) bloom(x, z, 4 + (Math.random() * 4 | 0), false);
+      }
+      x = cx + (Math.random() - 0.5) * 52; z = -15 + Math.random() * 23.5; y = 14 + Math.random() * 4;
+    }
+    drops[i * 3] = x; drops[i * 3 + 1] = y; drops[i * 3 + 2] = z;
+  }
+  S.nDrops = n;
 }
 
 // ---------------------------------------------------------------------------
 // 绘制
 // ---------------------------------------------------------------------------
-function isInsideView() {
-  return player.mode === 'inside' || player.mode === 'end' || (player.mode === 'rising' && player.t < 0.5);
+function wobX(y, amp, shat) {     // 和着色器里一样的晃动，给光晕用
+  const d = Math.min(Math.abs(y), 12);
+  return (Math.sin(y * 0.55 + S.time * 1.7) * 0.045 + Math.sin(y * 1.9 - S.time * 2.9) * 0.018) * d * amp + Math.sin(y * 5 + S.time * 19) * d * 0.035 * shat;
+}
+let gn = 0;
+function addGlow(x, y, z, s, c) {
+  if (gn >= MAXG) return;
+  const v = S.view, R = [v[0] * s, v[4] * s, v[8] * s], U = [v[1] * s, v[5] * s, v[9] * s];
+  const corner = (a, b, u, w) => [x + R[0] * a + U[0] * b, y + R[1] * a + U[1] * b, z + R[2] * a + U[2] * b, u, w];
+  const q = [corner(-1, -1, 0, 0), corner(1, -1, 1, 0), corner(1, 1, 1, 1), corner(-1, -1, 0, 0), corner(1, 1, 1, 1), corner(-1, 1, 0, 1)];
+  let o = gn * 48;
+  for (const p of q) { GLOWBUF[o++] = p[0]; GLOWBUF[o++] = p[1]; GLOWBUF[o++] = p[2]; GLOWBUF[o++] = p[3]; GLOWBUF[o++] = p[4];
+    GLOWBUF[o++] = c[0]; GLOWBUF[o++] = c[1]; GLOWBUF[o++] = c[2]; }
+  gn++;
+}
+function drawMesh(m, M, wob, shat, viv, fog) {
+  gl.uniformMatrix4fv(PM.u.uM, false, M); gl.uniform1f(PM.u.uWob, wob); gl.uniform1f(PM.u.uShat, shat);
+  gl.uniform1f(PM.u.uVivid, viv); gl.uniform3fv(PM.u.uFog, fog.c); gl.uniform2fv(PM.u.uFogR, fog.r);
+  gl.bindVertexArray(m.v); gl.drawArrays(gl.TRIANGLES, 0, m.n);
+}
+function drawAvatar(av, x, y, z, face, sign, walk, wob, viv, fog) {
+  const base = m4.mul(m4.mul(m4.T(x, y, z), m4.S(1, sign, 1)), m4.RY(face));
+  drawMesh(av.body, base, wob, 0, viv, fog);
+  const sw = Math.sin(walk) * 0.2;
+  drawMesh(av.leg, m4.mul(base, m4.T(-0.13, 0, sw)), wob, 0, viv, fog);
+  drawMesh(av.leg, m4.mul(base, m4.T(0.13, 0, -sw)), wob, 0, viv, fog);
 }
 
-function drawBackground(c, cam, off, vivid, w) {
-  const g = c.createLinearGradient(0, 0, 0, GROUND);
-  if (vivid) { g.addColorStop(0, '#0c0624'); g.addColorStop(0.6, '#25103f'); g.addColorStop(1, '#4a1a5c'); }
-  else { g.addColorStop(0, '#06070d'); g.addColorStop(0.6, '#0e0f1e'); g.addColorStop(1, '#1a1830'); }
-  c.fillStyle = g; c.fillRect(0, 0, w, GROUND + 4);
-  if (vivid) {
-    for (const s of STARS) {
-      const sx = (((s.x - cam * 0.05 + off) % w) + w) % w;
-      c.fillStyle = `rgba(255,240,255,${0.35 + 0.35 * Math.sin(S.time * 2 + s.p)})`; c.fillRect(sx | 0, s.y, 1, 1);
-    }
-    // 现实里没有的月亮
-    const mx = Math.round(236 - cam * 0.05 + off);
-    glow(c, mx, 30, 30, '#fff0d0', 0.35);
-    c.fillStyle = '#fff4dc'; c.beginPath(); c.arc(mx, 30, 6, 0, Math.PI * 2); c.fill();
-  }
-  c.drawImage(vivid ? FAR_V : FAR_R, Math.round(-LO - cam * 0.3 + off), 0);
-  const hz = c.createLinearGradient(0, GROUND - 50, 0, GROUND);
-  hz.addColorStop(0, 'rgba(0,0,0,0)'); hz.addColorStop(1, vivid ? 'rgba(140,50,140,0.35)' : 'rgba(40,36,70,0.35)');
-  c.fillStyle = hz; c.fillRect(0, GROUND - 50, w, 50);
-  c.drawImage(vivid ? MID_V : MID_R, Math.round(-LO - cam * 0.6 + off), 0);
-  for (const s of signs) {
-    const sx = Math.round(s.x - cam * 0.6 + off);
-    if (sx < -30 || sx > w + 30) continue;
-    let on = 1;
-    if (s.fl) { const f = Math.sin(S.time * 7 + s.ph) + Math.sin(S.time * 13.3 + s.ph * 2); if (f > 1.5) on = 0.2; }
-    if (vivid) {
-      glow(c, sx + s.w / 2, s.y + s.h / 2, 16, s.col, 0.38 * on);
-      c.globalAlpha = on; c.fillStyle = s.col; c.fillRect(sx, s.y, s.w, s.h);
-      c.fillStyle = 'rgba(255,255,255,0.75)';
-      if (s.vert) for (let k = 1; k < s.h - 1; k += 3) c.fillRect(sx + 1, s.y + k, 1, 1);
-      else for (let k = 1; k < s.w - 1; k += 3) c.fillRect(sx + k, s.y + 1, 1, 1);
-    } else {
-      glow(c, sx + s.w / 2, s.y + s.h / 2, 10, s.col, 0.06 * on);
-      c.globalAlpha = 0.35 * on; c.fillStyle = s.col; c.fillRect(sx, s.y, s.w, s.h);
-    }
-    c.globalAlpha = 1;
-  }
-}
-
-function drawGround(c, cam, vivid) {
-  const g = c.createLinearGradient(0, GROUND, 0, H);
-  g.addColorStop(0, vivid ? '#1d1240' : '#13142a'); g.addColorStop(0.3, vivid ? '#170e33' : '#0f1020'); g.addColorStop(1, vivid ? '#0c0720' : '#08080f');
-  c.fillStyle = g; c.fillRect(0, GROUND, W, H - GROUND);
-  c.fillStyle = vivid ? '#3a2a78' : '#1e2034'; c.fillRect(0, BACK, W, 1);
-  c.globalCompositeOperation = 'lighter';
-  for (const L of LIGHTS) {
-    const sx = L.x - cam; if (sx < -20 || sx > W + 20) continue;
-    const gg = c.createLinearGradient(0, BACK, 0, H);
-    gg.addColorStop(0, hexA(L.col, vivid ? 0.22 : 0.09)); gg.addColorStop(1, hexA(L.col, 0));
-    c.fillStyle = gg; c.fillRect(Math.round(sx) - 3, BACK, 6, H - BACK);
-  }
-  c.globalCompositeOperation = 'source-over';
-  const c0 = CANAL0 - cam, c1 = CANAL1 - cam;
-  if (c1 > 0 && c0 < W) {
-    c.fillStyle = vivid ? '#120830' : '#05070f'; c.fillRect(Math.round(c0), GROUND + 2, CANAL1 - CANAL0, H - GROUND - 2);
-    c.fillStyle = vivid ? 'rgba(160,120,255,0.25)' : 'rgba(90,110,160,0.12)';
-    for (let y = GROUND + 6; y < H; y += 4) c.fillRect(Math.round(c0 + 8 + Math.sin(S.time * 1.5 + y) * 3 + (y * 7 % 40)), y, 6, 1);
-  }
-}
-
-function drawNear(c, cam, off, vivid) {
-  const X = x => Math.round(x - cam + off), w = c.canvas.width;
-  // 倒影里多出来的：一串灯笼
-  if (vivid) {
-    c.fillStyle = '#7a3a6a';
-    for (let x = 380; x <= 560; x++) { const u = (x - 470) / 90; c.fillRect(X(x), Math.round(56 + 10 * (1 - u * u)), 1, 1); }
-    for (let x = 388; x <= 552; x += 14) {
-      const u = (x - 470) / 90, y = Math.round(56 + 10 * (1 - u * u)), col = (x / 14 | 0) % 2 ? '#ff7a4a' : '#ffc04a';
-      glow(c, X(x) + 1, y + 4, 9, col, 0.45); c.fillStyle = col; c.fillRect(X(x) - 1, y + 1, 3, 4);
-    }
-  }
-  // 路灯
-  for (const lx of [300, 610]) {
-    const sx = X(lx); if (sx < -40 || sx > w + 40) continue;
-    c.fillStyle = vivid ? '#5a4aa8' : '#262940'; c.fillRect(sx, 66, 2, 82); c.fillRect(sx, 66, 7, 1);
-    c.fillStyle = '#ffe3a0'; c.fillRect(sx + 4, 67, 5, 2);
-    glow(c, sx + 6, 69, vivid ? 36 : 26, '#ffd890', vivid ? 0.55 : 0.22);
-    c.globalCompositeOperation = 'lighter'; c.fillStyle = hexA('#ffd890', vivid ? 0.07 : 0.035);
-    c.beginPath(); c.moveTo(sx + 4, 69); c.lineTo(sx + 9, 69); c.lineTo(sx + 22, 148); c.lineTo(sx - 9, 148); c.closePath(); c.fill();
-    c.globalCompositeOperation = 'source-over';
-  }
-  // 公交站雨棚
-  { const a = X(66);
-    if (a > -100 && a < w + 10) {
-      c.fillStyle = vivid ? '#4c3c96' : '#24273e'; c.fillRect(a, 91, 88, 4);
-      c.fillStyle = vivid ? '#8f7af0' : '#33374f'; c.fillRect(a, 91, 88, 1);
-      c.fillStyle = vivid ? '#4c3c96' : '#22253a'; c.fillRect(X(72), 95, 2, 53); c.fillRect(X(148), 95, 2, 53);
-      c.fillStyle = vivid ? 'rgba(140,200,255,0.12)' : 'rgba(120,140,180,0.06)'; c.fillRect(X(74), 97, 52, 40);
-      c.fillStyle = vivid ? '#bfe8ff' : '#6f7f98'; c.fillRect(X(128), 100, 18, 36);
-      if (vivid) { c.fillStyle = '#ff8fd0'; c.fillRect(X(130), 104, 14, 10); }
-      glow(c, X(137), 118, vivid ? 30 : 18, '#cfe6ff', vivid ? 0.4 : 0.12);
-      c.fillStyle = vivid ? '#5a4aa8' : '#2a2d44'; c.fillRect(X(84), 130, 34, 2); c.fillRect(X(86), 132, 1, 8); c.fillRect(X(115), 132, 1, 8);
-    }
-  }
-  // 自动售货机
-  { const sx = X(442);
-    if (sx > -40 && sx < w + 40) {
-      c.fillStyle = vivid ? '#9ff2ff' : '#55667e'; c.fillRect(sx, 116, 12, 32);
-      c.fillStyle = vivid ? '#ff5fa8' : '#3a3550'; c.fillRect(sx + 2, 119, 8, 10);
-      c.fillStyle = vivid ? '#ffe27a' : '#44485e'; for (let i = 0; i < 3; i++) c.fillRect(sx + 2 + i * 3, 132, 2, 2);
-      glow(c, sx + 6, 130, vivid ? 30 : 16, '#a8f0ff', vivid ? 0.45 : 0.12);
-    }
-  }
-  // 河边栏杆
-  c.fillStyle = vivid ? '#8a7ad8' : '#3a3f5a';
-  for (const px of [798, 804, 810]) c.fillRect(X(px), 128, 1, 20);
-  c.fillRect(X(796), 129, 16, 1); c.fillRect(X(796), 137, 16, 1);
-  // 倒影里多出来的：一座通往对岸的桥
-  if (vivid) {
-    const b0 = 806, b1 = 882;
-    for (let x = b0; x <= b1; x++) {
-      const u = (x - 844) / 38, y = Math.round(112 + 28 * u * u);
-      c.fillStyle = '#ffd0f0'; c.fillRect(X(x), y, 1, 1);
-      if ((x - b0) % 6 === 0) { c.fillStyle = 'rgba(255,200,240,0.5)'; c.fillRect(X(x), y, 1, 148 - y); }
-    }
-    c.fillStyle = '#ffe0f4'; c.fillRect(X(b0), 148, b1 - b0, 2);
-    glow(c, X(844), 128, 46, '#ff9ad8', 0.3);
-  }
-  // 对岸：一棵树、一盏灯
-  c.fillStyle = vivid ? '#2a1a5a' : '#0c0d1a';
-  c.beginPath(); c.arc(X(905), 104, 14, 0, Math.PI * 2); c.fill(); c.fillRect(X(904), 104, 2, 44);
-  c.fillStyle = vivid ? '#6a58c0' : '#22253a'; c.fillRect(X(925), 112, 2, 36);
-  c.fillStyle = '#ffc070'; c.fillRect(X(922), 104, 8, 8);
-  glow(c, X(926), 108, vivid ? 30 : 18, '#ffc070', vivid ? 0.5 : 0.2);
-}
-
-function drawCat(c, sx, feetY, scale, alphaGlow) {
-  const spr = cat.state === 'run' ? CAT_RUN : CAT_SIT;
-  const sw = spr[0].length * scale, sh = spr.length * scale;
-  glow(c, sx, feetY - sh / 2, 10 * scale, '#ffd88a', alphaGlow);
-  drawSprite(c, spr, Math.round(sx - sw / 2), Math.round(feetY - sh), scale, PAL_CAT, cat.dir < 0);
-}
-
-function drawPlayer(c, cam, inside) {
-  const sx = Math.round(player.x - cam) - 3, y = FEET - 15 + Math.round(player.sink);
-  const legs = player.walk > 0 && Math.floor(player.walk) % 2 ? P_LEG_B : P_LEG_A;
-  const pal = inside ? PAL_IN : PAL_REAL;
-  if (inside) glow(c, sx + 3, y + 8, 14, '#9fb0ff', 0.25);
-  c.save();
-  if (player.sink > 0) { c.beginPath(); c.rect(0, 0, W, FEET + 1); c.clip(); }
-  drawSprite(c, P_TOP, sx, y, 1, pal, player.dir < 0);
-  drawSprite(c, legs, sx, y + P_TOP.length, 1, pal, player.dir < 0);
-  c.restore();
-}
-
-function drawRingPixels(cam, r, insideMode) {
-  if (r.delay > 0) return;
-  const k = r.age / r.life;
-  const rr = r.big ? 2 + r.age * 30 : 1 + k * r.maxr;
-  const a = (1 - k) * (r.big ? 0.75 : 0.5);
-  const n = Math.max(10, rr * 5 | 0);
-  ctx.fillStyle = `rgba(210,228,255,${a})`;
-  for (let i = 0; i < n; i++) {
-    const an = i / n * Math.PI * 2, wx = r.x + Math.cos(an) * rr, y = r.y + Math.sin(an) * rr * 0.3;
-    if (insideMode || inPuddle(wx, y)) ctx.fillRect(Math.round(wx - cam), Math.round(y), 1, 1);
-  }
-}
-
-function drawPuddles(cam) {
-  const pxs = player.x - cam;
-  const amp = 0.35 + S.rain * 0.9 + S.touch * 1.6;
-  const broken = Math.max(0, (S.rain - 0.55) / 0.45);      // 雨越大，倒影越碎
-  for (const g of S.gs) for (const p of g.ps) {
-    const ry = p.r * 0.3;
-    if (p.x + p.r < cam || p.x - p.r > cam + W) continue;
-    for (let y = Math.ceil(YP - ry); y <= Math.floor(YP + ry); y++) {
-      const dy = (y + 0.5 - YP) / ry; if (Math.abs(dy) >= 1) continue;
-      const hw = p.r * Math.sqrt(1 - dy * dy);
-      let x0 = Math.round(p.x - hw - cam), x1 = Math.round(Math.min(p.x + hw, CANAL0) - cam);
-      x0 = Math.max(0, x0); x1 = Math.min(W, x1); if (x1 <= x0) continue;
-      ctx.fillStyle = '#05060c'; ctx.fillRect(x0, y, x1 - x0, 1);
-      // 远处的水面映出楼底，近处的水面映出高处和天空
-      const t = clamp((y + 0.5 - (YP - g.hg)) / (2 * g.hg), 0, 1);
-      const ys = Math.max(0, Math.round(122 - 112 * Math.pow(t, 1.7)));
-      let off = Math.sin(y * 1.3 + S.time * 2.4) * amp * (0.5 + t);
-      if (broken > 0) off += (Math.random() - 0.5) * broken * 7;
-      const sw = (x1 - x0) * (1 + K);
-      const sx = clamp(M + x0 + (x0 - pxs) * K + off, 0, R.width - sw);
-      ctx.globalAlpha = (0.84 + 0.12 * Math.sin(S.time * 3 + y * 0.7)) * (1 - broken * 0.45);
-      ctx.drawImage(R, sx, ys, sw, 1, x0, y, x1 - x0, 1);
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = 'rgba(150,170,220,0.22)'; ctx.fillRect(x0, y, 1, 1); ctx.fillRect(x1 - 1, y, 1, 1);
-    }
-  }
-}
-
-function renderReal(cam) {
-  // 现实
-  drawBackground(ctx, cam, 0, false, W);
-  drawGround(ctx, cam, false);
-  drawNear(ctx, cam, 0, false);
-  // 倒影世界（只通过水坑看到）
-  rc.clearRect(0, 0, R.width, H);
-  drawBackground(rc, cam, M, true, R.width);
-  drawNear(rc, cam, M, true);
-  { const cs = cat.x - cam, pxs = player.x - cam;
-    drawCat(rc, M + cs + (cs - pxs) * K, 121, 2, 0.5); }   // 小猫只存在于倒影里
-  drawPuddles(cam);
-  for (const r of rings) drawRingPixels(cam, r, false);
-  if (canEnter()) {   // 弱提示：可以走进去时，脚下有一圈很淡的光
-    const a = 0.25 + 0.2 * Math.sin(S.time * 4), rr = 6 + Math.sin(S.time * 2);
-    ctx.fillStyle = `rgba(220,235,255,${a})`;
-    for (let i = 0; i < 24; i++) { const an = i / 24 * Math.PI * 2;
-      ctx.fillRect(Math.round(player.x - cam + Math.cos(an) * rr), Math.round(FEET + 1 + Math.sin(an) * rr * 0.3), 1, 1); }
-  }
-  drawPlayer(ctx, cam, false);
-  ctx.fillStyle = `rgba(170,190,240,${0.28 + S.rain * 0.2})`;
-  for (const d of drops) ctx.fillRect(Math.round(d.x), Math.round(d.y), 1, d.l);
-  ctx.fillStyle = 'rgba(190,210,255,0.5)';
-  for (const s of splashes) { const h = Math.round(s.t * 14); ctx.fillRect(Math.round(s.x) - 1, Math.round(s.y) - h, 1, 1); ctx.fillRect(Math.round(s.x) + 1, Math.round(s.y) - h, 1, 1); }
-}
-
-function renderInside(cam) {
-  drawBackground(ctx, cam, 0, true, W);
-  drawGround(ctx, cam, true);
-  drawNear(ctx, cam, 0, true);
-  // 低头看：透过脚下的水面，隐约是现实中的街道
-  drawBackground(ac, cam, 0, false, W); drawGround(ac, cam, false); drawNear(ac, cam, 0, false);
-  ctx.save(); ctx.globalAlpha = 0.22; ctx.translate(0, 332); ctx.scale(1, -1);
-  ctx.drawImage(A, 0, 92, W, 58, 0, 152, W, 28); ctx.restore();
-  ctx.fillStyle = 'rgba(210,225,255,0.3)'; ctx.fillRect(0, FEET + 1, W, 1);
-  // 小猫
-  const endGlow = player.mode === 'end' ? 0.5 + 0.4 * Math.min(1, player.t) : 0.4;
-  if (player.mode === 'end') cat.dir = player.x < cat.x ? -1 : 1;
-  drawCat(ctx, cat.x - cam, FEET, 1, endGlow);
-  if (player.mode === 'end') glow(ctx, cat.x - cam, FEET - 6, 20 + player.t * 30, '#ffe6b0', Math.min(0.6, player.t * 0.3));
-  drawPlayer(ctx, cam, true);
-  // 雨往上开花
-  ctx.globalCompositeOperation = 'lighter';
-  for (const b of blooms) {
-    const k = b.age / b.life, a = 1 - k, sx = b.x - cam;
-    const rr = b.big ? 2 + b.age * 26 : 1 + k * 9, n = Math.max(10, rr * 5 | 0);
-    ctx.fillStyle = hexA(b.col, a * (b.big ? 0.8 : 0.6));
-    for (let i = 0; i < n; i++) { const an = i / n * Math.PI * 2;
-      ctx.fillRect(Math.round(sx + Math.cos(an) * rr), Math.round(b.y + Math.sin(an) * rr * 0.35), 1, 1); }
-    ctx.fillStyle = hexA(b.col, a * 0.9);
-    for (const s of b.sparks) ctx.fillRect(Math.round(sx + s.x), Math.round(b.y + s.y), 1, 1);
-  }
-  ctx.globalCompositeOperation = 'source-over';
-  // 世界的边界就是水坑的形状
-  const g = S.inG;
-  if (g) {
-    const gx0 = Math.round(g.min - cam), gx1 = Math.round(g.wmax - cam);
-    const fog = 'rgba(14,8,34,0.94)';
-    if (gx0 > 0) {
-      ctx.fillStyle = fog; ctx.fillRect(0, 0, gx0, H);
-      const gr = ctx.createLinearGradient(gx0, 0, gx0 + 22, 0); gr.addColorStop(0, fog); gr.addColorStop(1, 'rgba(14,8,34,0)');
-      ctx.fillStyle = gr; ctx.fillRect(gx0, 0, 22, H);
-    }
-    if (gx1 < W) {
-      ctx.fillStyle = fog; ctx.fillRect(gx1, 0, W - gx1, H);
-      const gr = ctx.createLinearGradient(gx1, 0, gx1 - 22, 0); gr.addColorStop(0, fog); gr.addColorStop(1, 'rgba(14,8,34,0)');
-      ctx.fillStyle = gr; ctx.fillRect(gx1 - 22, 0, 22, H);
-    }
-  }
-  // 整个世界随水面轻轻颤动
-  tc.clearRect(0, 0, W, H); tc.drawImage(cv, 0, 0);
-  const amp = 0.4 + S.rain * 1.8 + S.touch * 1.5;
-  for (let y = 0; y < H; y++) {
-    let o = Math.sin(y * 0.12 + S.time * 1.7) * amp;
-    if (S.rain > 0.65) o += Math.sin(y * 0.9 + S.time * 9) * S.rain * 1.5;
-    o = Math.round(o); if (o) ctx.drawImage(T, 0, y, W, 1, o, y, W, 1);
-  }
-}
-
-let vign = null;
 function render() {
-  const cam = Math.round(S.camX);
-  if (isInsideView()) renderInside(cam); else renderReal(cam);
-  if (S.flash > 0) { ctx.fillStyle = `rgba(225,240,255,${Math.min(1, S.flash)})`; ctx.fillRect(0, 0, W, H); }
-  if (!vign) { vign = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, W * 0.62);
-    vign.addColorStop(0, 'rgba(0,0,0,0)'); vign.addColorStop(1, 'rgba(0,0,0,0.5)'); }
-  ctx.fillStyle = vign; ctx.fillRect(0, 0, W, H);
+  const above = S.eye[1] >= 0;
+  const amp = 0.25 + S.rain * 0.7 + S.touch * 1.6, shat = Math.max(0, (S.rain - 0.6) / 0.4);
+  // 隔着水面看到的那个世界会晃；身处的世界只在暴雨时轻微晃动
+  const wobReal = above ? 0 : amp, shatReal = above ? 0 : shat;
+  const wobRef = above ? amp : shat * 0.4, shatRef = above ? shat : shat * 0.3;
+
+  // 涟漪贴图
+  rctx.fillStyle = '#000'; rctx.fillRect(0, 0, CW, CH); rctx.lineWidth = 1.3;
+  for (const r of rings) {
+    if (r.delay > 0) continue;
+    const k = r.age / r.life, rad = (r.r0 + (r.r1 - r.r0) * Math.sqrt(k)) * PPU, a = (1 - k) * r.w;
+    const cx = (r.x - GX0) * PPU, cz = (r.z - GZ0) * PPU;
+    rctx.strokeStyle = `rgba(255,255,255,${a})`; rctx.beginPath(); rctx.arc(cx, cz, rad, 0, Math.PI * 2); rctx.stroke();
+    if (r.big && rad > 4) { rctx.strokeStyle = `rgba(255,255,255,${a * 0.55})`; rctx.beginPath(); rctx.arc(cx, cz, rad * 0.68, 0, Math.PI * 2); rctx.stroke(); }
+  }
+  uploadTex(rippleTex, RCV);
+
+  gl.viewport(0, 0, W, H);
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.disable(gl.CULL_FACE);
+
+  // 天空
+  gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND);
+  gl.useProgram(PS.p);
+  gl.uniformMatrix4fv(PS.u.uInv, false, m4.inv(S.VP)); gl.uniform3fv(PS.u.uCam, S.eye); gl.uniform1f(PS.u.uTime, S.time);
+  { const m = [0.25, 0.36, -1], l = Math.hypot(...m); gl.uniform3fv(PS.u.uMoon, m.map(v => v / l)); }
+  gl.bindVertexArray(SKY.v); gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  // 不透明物体
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
+  gl.useProgram(PM.p);
+  gl.uniformMatrix4fv(PM.u.uVP, false, S.VP); gl.uniform1f(PM.u.uTime, S.time); gl.uniform3fv(PM.u.uCam, S.eye);
+  gl.uniform4f(PM.u.uGround, GX0, GZ0, GW, GH);
+  gl.uniform4fv(PM.u.uLamps, LAMP_U); gl.uniform3fv(PM.u.uLampC, LAMP_C);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, waterTex); gl.uniform1i(PM.u.uWater, 0);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rippleTex); gl.uniform1i(PM.u.uRipple, 1);
+  drawMesh(REAL.mesh, IDENT, wobReal, shatReal, 0, FOG_REAL);
+  drawMesh(REF.mesh, MIRROR, wobRef, shatRef, 1, FOG_REF);
+  if (above) drawMesh(GROUND, IDENT, 0, 0, 0, FOG_REAL); else drawMesh(GROUND, MIRROR, 0, 0, 1, FOG_REF);
+
+  // 角色：现实中站在地面上，倒影里倒挂在水面下方
+  const insideBody = P.mode === 'inside' || P.mode === 'end' || ((P.mode === 'flipping' || P.mode === 'unflipping') && S.theta > Math.PI / 2);
+  if (insideBody) drawAvatar(AV_IN, P.x, 0, P.z, P.face, -1, P.walk, 0, 1, FOG_REF);
+  else {
+    drawAvatar(AV_REAL, P.x, -P.d, P.z, P.face, 1, P.walk, 0, 0, FOG_REAL);
+    if (P.d === 0) drawAvatar(AV_REAL, P.x, 0, P.z, P.face, -1, P.walk, wobRef, 0, FOG_REF);   // 水里的你的倒影
+  }
+  // 小猫只存在于倒影世界
+  { const hop = CAT.state === 'run' ? Math.abs(Math.sin(CAT.t * 14)) * 0.18 : 0;
+    const M = m4.mul(m4.mul(m4.T(CAT.x, 0, CAT.z), MIRROR), m4.mul(m4.RY(CAT.face), m4.T(0, hop, 0)));
+    drawMesh(CAT_MESH, M, wobRef * 0.3, 0, 1, FOG_REF); }
+
+  // 叠加发光的东西
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
+  drawMesh(WATER, IDENT, 0, 0, 0, FOG_REAL);
+
+  gn = 0;
+  for (const g of REAL.glows) addGlow(g.x + wobX(g.y, wobReal, shatReal), g.y, g.z, g.s, g.c);
+  for (const g of REF.glows) addGlow(g.x + wobX(-g.y, wobRef, shatRef), -g.y, g.z, g.s, g.c);
+  for (let i = 0; i < 16; i++) {      // 倒影里漂浮的灯笼
+    const x = -22 + i * 3.2, z = -1 + 2.2 * Math.sin(i * 0.9), y = 5.2 + 0.6 * Math.sin(i * 1.7) + Math.sin(S.time * 1.2 + i) * 0.15;
+    const c = i % 2 ? [1, 0.5, 0.3] : [1, 0.78, 0.35], wx = x + wobX(-y, wobRef, shatRef);
+    addGlow(wx, -y, z, 1.7, mulc(c, 0.7)); addGlow(wx, -y, z, 0.45, mulc(c, 1.2));
+  }
+  addGlow(CAT.x, -0.4, CAT.z, 1.6, [0.9, 0.75, 0.4]);
+  if (P.mode === 'end') addGlow(CAT.x, -0.6, CAT.z, 2 + P.t * 3, mulc([1, 0.9, 0.7], Math.min(0.8, P.t * 0.4)));
+  if (insideBody) addGlow(P.x, -1, P.z, 1.8, [0.35, 0.42, 0.9]);
+  if (canEnter()) addGlow(P.x, 0.05, P.z, 0.9 + 0.15 * Math.sin(S.time * 4), mulc([0.8, 0.9, 1], 0.35 + 0.2 * Math.sin(S.time * 4)));
+  gl.useProgram(PG.p); gl.uniformMatrix4fv(PG.u.uVP, false, S.VP); gl.uniform3fv(PG.u.uCam, S.eye);
+  gl.bindBuffer(gl.ARRAY_BUFFER, GLOWVAO.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, GLOWBUF.subarray(0, gn * 48));
+  gl.bindVertexArray(GLOWVAO.v); gl.drawArrays(gl.TRIANGLES, 0, gn * 6);
+
+  // 雨丝（在现实那一侧）
+  gl.useProgram(PL.p); gl.uniformMatrix4fv(PL.u.uVP, false, S.VP);
+  { let o = 0; const c = 0.26 + S.rain * 0.12;
+    for (let i = 0; i < S.nDrops; i++) {
+      const x = drops[i * 3], y = drops[i * 3 + 1], z = drops[i * 3 + 2];
+      RAINBUF[o++] = x; RAINBUF[o++] = y; RAINBUF[o++] = z; RAINBUF[o++] = c * 0.75; RAINBUF[o++] = c * 0.85; RAINBUF[o++] = c * 1.1;
+      RAINBUF[o++] = x + 0.04; RAINBUF[o++] = y + 0.55; RAINBUF[o++] = z; RAINBUF[o++] = 0; RAINBUF[o++] = 0; RAINBUF[o++] = 0;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, RAINVAO.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, RAINBUF.subarray(0, o));
+    gl.bindVertexArray(RAINVAO.v); gl.drawArrays(gl.LINES, 0, S.nDrops * 2); }
+  // 雨花：在倒影世界里往"上"开，从现实看就是水坑里绽放的烟花
+  { let o = 0, n = 0;
+    for (let i = 0; i < NSPARK; i++) {
+      if (sp.age[i] >= sp.life[i]) continue;
+      const a = 1 - sp.age[i] / sp.life[i];
+      SPARKBUF[o++] = sp.x[i]; SPARKBUF[o++] = -Math.max(0, sp.y[i]); SPARKBUF[o++] = sp.z[i];
+      SPARKBUF[o++] = sp.r[i] * a; SPARKBUF[o++] = sp.g[i] * a; SPARKBUF[o++] = sp.b[i] * a; n++;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, SPARKVAO.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, SPARKBUF.subarray(0, o));
+    gl.bindVertexArray(SPARKVAO.v); gl.drawArrays(gl.POINTS, 0, n); }
+
+  gl.disable(gl.BLEND); gl.depthMask(true); gl.bindVertexArray(null);
 }
 
 // ---------------------------------------------------------------------------
@@ -777,11 +896,10 @@ function begin() {
 window.addEventListener('keydown', e => {
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
   if (!started) { begin(); return; }
-  if (e.repeat) { keys[e.code] = true; return; }
   keys[e.code] = true;
+  if (e.repeat) return;
+  if (e.code === 'Space') { if (P.mode === 'real') tryEnter(); else if (P.mode === 'inside') exitInside(); }
   if (e.code === 'KeyE') touchWater();
-  if (e.code === 'ArrowDown' || e.code === 'KeyS') tryEnter();
-  if ((e.code === 'ArrowUp' || e.code === 'KeyW') && player.mode === 'inside') startRise();
   if (e.code === 'KeyM') muted = !muted;
   if (e.code === 'KeyR') reset();
 });
@@ -793,14 +911,14 @@ reset();
 let last = performance.now();
 function frame(now) {
   const rdt = Math.min(0.05, (now - last) / 1000); last = now;
-  if (started) update(rdt);
+  if (started && !window.__pause) update(rdt);
   render();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
 // 供调试和测试使用
-window.__game = { S, player, cat, puddles, update, render, reset, begin, tryEnter, touchWater, startRise, keys };
+window.__game = { S, P, CAT, get puddles() { return puddles; }, update, render, reset, begin, tryEnter, exitInside, touchWater, keys, fieldAt };
 </script>
 </body>
 </html>
