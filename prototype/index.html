@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>雨中倒影 · 原型 v0.6</title>
+<title>雨中倒影 · 原型 v0.7</title>
 <style>
   html, body { margin: 0; height: 100%; background: #05050a; color: #8d93b8;
     font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -36,7 +36,7 @@
     <div id="wx"></div>
     <div id="start" class="ov">
       <h1>雨中倒影</h1>
-      <p>原型 v0.6 · 第一夜</p>
+      <p>原型 v0.7 · 第一夜</p>
       <p style="margin-top:18px">点击或按任意键开始（建议戴耳机）</p>
     </div>
     <div id="end" class="ov">
@@ -144,7 +144,7 @@ precision highp float;
 in vec3 vCol; in vec2 vUv; in float vKind; in vec3 vW;
 uniform sampler2D uWater; uniform sampler2D uRipple;
 uniform vec4 uGround; uniform float uVivid; uniform float uTime; uniform float uCone; uniform vec3 uEye0;
-uniform float uPlaneY; uniform float uChan; uniform vec4 uRect; uniform float uClipY;
+uniform float uPlaneY; uniform float uChan; uniform vec4 uRect; uniform float uClipY; uniform float uGhost;
 uniform vec3 uCam; uniform vec3 uFog; uniform vec2 uFogR;
 uniform vec4 uLamps[8]; uniform vec3 uLampC[8];
 out vec4 o;
@@ -214,7 +214,10 @@ void main() {
     float t = (uEye0.y - uPlaneY) / (uEye0.y - min(vW.y, uPlaneY));
     vec3 X = uEye0 + t * (vW - uEye0);
     float vf = waterC(X.xz);
-    if (vf < 0.4) discard;
+    if (vf < 0.4) {   // 没看见的地方：只留一点很淡的轮廓，让人知道自己在城市的哪里
+      if (uGhost < 0.5) discard;
+      vec3 gc = vKind > 0.5 ? windows(vUv, vCol) : vCol;
+      o = vec4(vec3(0.02, 0.014, 0.04) + gc * 0.09, 1.0); return; }
     if (vf < 0.5) { o = vec4(vec3(0.6, 0.8, 1.0) * (0.55 + 0.45 * h(floor(vW.xz * 6.0 + vW.y * 4.0) + floor(uTime * 8.0))), 1.0); return; }
   }
   if (vKind > 2.5) {                                  // 水面：只在水坑里出现
@@ -393,7 +396,20 @@ const PLAT = [
   { name: '街道', y: 0, rect: [-36, -8.4, 34, 5.9] },
   { name: '阳台', y: FE.h, rect: [FE.b0, -9.0, FE.b1, -7.7] },
   { name: '矮楼屋顶', y: WIRE_H, rect: [-5.8, -16, 4, -9.0] },
+  { name: '高楼屋顶', y: ROOF_H, rect: [-16, -16, -6.2, -9.0] },
 ];
+const SS_REAL_Z = -12.3, SS_REAL_H = 10.1;   // 高楼侧面那道梯子，现实里从这里往上才有
+// 现实中能走的地方（消防梯下段要等放下来以后才能走）
+const REAL_SURF = [
+  { x0: -36, x1: 34, z0: -8.4, z1: 5.9, h: 0, pl: 0 },
+  { x0: FE.b0, x1: FE.b1, z0: -9.0, z1: -7.7, h: FE.h, pl: 1 },
+  { x0: -5.8, x1: 4, z0: -16, z1: -9.0, h: WIRE_H, pl: 2 },
+  { x0: -16, x1: -6.2, z0: -16, z1: -9.0, h: ROOF_H, pl: 3 },
+  { x0: -6.2, x1: -5.2, z0: -16, z1: -14.85, h: ROOF_H },
+  { x0: -5.8, x1: -5.2, z0: -15, z1: SS_REAL_Z, h0: ROOF_H, h1: SS_REAL_H, ax: 'z', stair: true },
+  { x0: FE.x0, x1: FE.x1, z0: FE.z0, z1: FE.z1, h0: 0, h1: FE.h, ax: 'x', ladder: true },
+];
+const PERCH = [[-15, -9.7], [-11, -9.5], [-7, -9.5], [-6.6, -12], [-6.6, -15], [-9, -11.5]];   // 小猫在屋顶上会去的地方
 const SURF = [
   { x0: FE.x0, x1: FE.x1, z0: FE.z0, z1: FE.z1, h0: 0, h1: FE.h, ax: 'x' },                  // 现实中收起来、倒影里放下来的消防梯
   { x0: FE.b0, x1: FE.b1, z0: -9.0, z1: -7.7, h: FE.h, pl: 1 },                               // 阳台
@@ -412,6 +428,7 @@ function surfH(s, x, z) {
   return s.h0 + (s.h1 - s.h0) * u;
 }
 const CAT_WP = [{ x: -15.0, z: -9.7, h: ROOF_H }];
+const DOOR = [2.2, -12.2];
 const LEAF_X = 7.2, LEAF_Z = -8.4;   // 落水管口堵着的一堆落叶
 
 const LAMP_U = new Float32Array(32), LAMP_C = new Float32Array(24);
@@ -419,6 +436,7 @@ const LAMP_U = new Float32Array(32), LAMP_C = new Float32Array(24);
   pools.push([-16.8, -7.4, 0.8, [.75, .88, 1]], [1.55, -7.2, 0.9, [.55, .95, 1]]);
   pools.forEach((p, i) => { LAMP_U.set([p[0], p[1], p[2], 0], i * 4); LAMP_C.set(p[3], i * 3); }); }
 
+let LADDER_PARTS = null;
 function buildWorld(viv) {
   const B = Builder(), G = [];
   const glow = (x, y, z, s, c, i) => G.push({ x, y, z, s, c: mulc(c, i) });
@@ -492,9 +510,12 @@ function buildWorld(viv) {
   for (let x = FE.b0; x <= FE.b1 + 0.01; x += (FE.b1 - FE.b0) / 5) B.box(x - 0.03, FE.h, -7.75, x + 0.03, FE.h + 0.9, -7.69, mc);
   B.box(FE.b0, FE.h + 0.88, -7.76, FE.b1, FE.h + 0.94, -7.68, mc);
   // 消防梯下段：现实里收在半空，倒影里一直放到地面
-  if (!viv) { for (const z of [FE.z0, FE.z1]) B.box(-11.6, 3.0, z - 0.03, -11.5, FE.h, z + 0.03, mc);
-    for (let y = 3.2; y < FE.h; y += 0.4) B.box(-11.6, y, FE.z0, -11.5, y + 0.04, FE.z1, mc); }
-  else flight(FE.x0, FE.x1, FE.z0, FE.z1, 0, FE.h, FE.z1);
+  if (viv) flight(FE.x0, FE.x1, FE.z0, FE.z1, 0, FE.h, FE.z1);
+  else LADDER_PARTS = { stowed: (() => { const L = Builder(); for (const z of [FE.z0, FE.z1]) L.box(-11.6, 3.0, z - 0.03, -11.5, FE.h, z + 0.03, mc);
+      for (let y = 3.2; y < FE.h; y += 0.4) L.box(-11.6, y, FE.z0, -11.5, y + 0.04, FE.z1, mc); return makeVAO(new Float32Array(L.a), MESH_ATTR, 9); })(),
+    lowered: (() => { const L = Builder(), n = 15; for (let i = 0; i < n; i++) { const xa = FE.x0 + (FE.x1 - FE.x0) * i / n, xb = FE.x0 + (FE.x1 - FE.x0) * (i + 1) / n, top = FE.h * (i + 1) / n;
+      L.box(xa, top - 0.12, FE.z0, xb, top, FE.z1, mc, { top: hi, bottom: true }); L.box(xa, top, FE.z1 - 0.03, xb, top + 0.8, FE.z1 + 0.03, mc); }
+      return makeVAO(new Float32Array(L.a), MESH_ATTR, 9); })() };
   // 阳台往上那段：现实里只剩几根锈断的铁条，倒影里完整
   if (!viv) { for (let k = 0; k < 3; k++) B.box(UF.x1 - 0.3 - k * 0.5, FE.h, UF.z0, UF.x1 - 0.1 - k * 0.5, FE.h + 0.4 + k * 0.5, UF.z0 + 0.06, mc); }
   else flight(UF.x0, UF.x1, UF.z0, UF.z1, ROOF_H, FE.h, UF.z1);
@@ -508,7 +529,8 @@ function buildWorld(viv) {
     B.box(-6.2, ROOF_H - 0.12, -16, SS.x1, ROOF_H, SS.z0 + 0.15, mc, { top: hi, bottom: true }); }
   // 矮楼屋顶的女儿墙和水箱
   { const pc = viv ? [0.4, 0.3, 0.62] : [0.12, 0.13, 0.17];
-    B.box(-5.8, WIRE_H, -9.15, 4, WIRE_H + 0.35, -9.0, pc); B.box(1.2, WIRE_H, -14.5, 3.2, WIRE_H + 1.6, -12.5, pc);
+    B.box(-5.8, WIRE_H, -9.15, 4, WIRE_H + 0.35, -9.0, pc); B.box(1.2, WIRE_H, -14.5, 3.2, WIRE_H + 2.2, -12.5, pc);
+    B.box(1.8, WIRE_H, -12.5, 2.6, WIRE_H + 1.8, -12.44, viv ? [1, 0.85, 0.6] : [0.5, 0.42, 0.3]); glow(2.2, WIRE_H + 1.0, -12.2, 1.2, [1, 0.8, 0.5], viv ? 0.5 : 0.3);   // 楼梯间的门
     if (viv) glow(-4.2, WIRE_H + 1.2, -10.8, 2.0, [1, 0.8, 0.55], 0.4); }
   // 电线杆、拉线、电线：现实里只是细细的钢缆，倒影里挂满了灯
   { const pc = viv ? [0.42, 0.32, 0.62] : [0.14, 0.13, 0.17], wc = viv ? [1, 0.85, 0.65] : [0.1, 0.1, 0.13], w = viv ? 0.07 : 0.025;
@@ -599,6 +621,7 @@ const PUD = [
 // 高处的积水：阳台上、矮楼屋顶上
 const EPUD = [
   { pl: 1, x: -8.7, z: -8.35, r: 1, subs: [-2.2, -1.65, -1.1, -0.55, 0, 0.55, 1.1, 1.65, 2.2].map(dx => ({ dx, dz: 0, k: 0.72 })) },
+  { pl: 3, x: -9, z: -11.5, r: 1.4, subs: [{ dx: 0, dz: 0, k: 1 }, { dx: 0.7, dz: 0.3, k: 0.7 }] },
   { pl: 2, x: -4.6, z: -10.6, r: 1.8, subs: [{ dx: 0, dz: 0, k: 1 }, { dx: -0.6, dz: 0.5, k: 0.75 }, { dx: 0.6, dz: -0.4, k: 0.75 }] },
 ];
 for (let i = 0; i < 6; i++) PUD.push({ x: 7.2 - i * 0.28, z: -8.2 + i * 0.95, b: 0, grow: 0.5, rill: true });   // 流过人行道的细水
@@ -715,9 +738,9 @@ const endEl = document.getElementById('end'), flashEl = document.getElementById(
 
 function reset() {
   Object.assign(S, { time: 0, frame: 0, rain: 0.3, scale: 1, touch: 0, theta: 0, yaw: 0, pitch: PITCH0, kicked: false, gush: 0, open: false, hl: 0,
-    tx: -19, tz: -7.7, ty: 0, cb: 0, camR: [1, 0], camF: [0, -1], openPath: -1 });
+    tx: -19, tz: -7.7, ty: 0, cb: 0, camR: [1, 0], camF: [0, -1], openPath: -1, lowered: false, perchT: 0 });
   puddles = PUD.map(p => ({ ...p, r: p.b }));
-  Object.assign(P, { x: -19, z: -7.7, h: 0, pl: 0, epl: 0, face: 0, walk: 0, mode: 'real', t: 0, d: 0, E0: null, ex: 0, ez: 0, back: false, surf: null });
+  Object.assign(P, { x: -19, z: -7.7, h: 0, y: 0, pl: 0, epl: 0, face: 0, walk: 0, mode: 'real', t: 0, d: 0, E0: null, ex: 0, ez: 0, back: false, surf: null });
   const c0 = CAT_WP[0];
   Object.assign(CAT, { wp: 0, x: c0.x, z: c0.z, h: c0.h, face: 0, state: 'sit', t: 0, meow: 6, coming: false });
   rings = [];
@@ -731,7 +754,18 @@ function reset() {
 // ---------------------------------------------------------------------------
 // 动作
 // ---------------------------------------------------------------------------
-const canEnter = () => P.mode === 'real' && platWet(P.pl, P.x, P.z, 0.55);
+const canEnter = () => P.mode === 'real' && P.pl >= 0 && platWet(P.pl, P.x, P.z, 0.55);
+const inLadder = (x, z) => x > FE.x0 && x < FE.x1 && z > FE.z0 && z < FE.z1;
+function walkReal(x, z, y) {   // 现实里 (x, z) 处离当前高度最近的落脚点
+  let best = null;
+  for (const rs of REAL_SURF) {
+    if (rs.ladder && !S.lowered) continue;
+    if (rs.pl === 0 && S.lowered && inLadder(x, z)) continue;   // 梯子放下来以后，梯脚那一块只能踩梯子
+    const h = surfH(rs, x, z); if (h === null || Math.abs(h - y) > 0.7) continue;
+    if (!best || Math.abs(h - y) < Math.abs(best.h - y)) best = { h, pl: rs.pl !== undefined && Math.abs(h - rs.h) < 1e-6 ? rs.pl : -1 };
+  }
+  return best;
+}
 // 一个视角下，倒影世界里真实高度 H 的点，有没有出现在 pl 这片水面上
 function seenFrom(E, pl, x, H, z) {
   const Y = planeY(pl), d = H - Y; if (d <= 0.001) return platWet(pl, x, z);
@@ -747,12 +781,15 @@ function walkH(x, z, hc) {   // (x, z) 处离当前深度最近、并且看得�
   for (const h of c) if (Math.abs(h - hc) <= 0.7 && seen(x, h, z) && (best === null || h > best)) best = h;   // 像真的楼梯一样，踩上去就往上走
   return best;
 }
-function surfaceSpot() {   // 此刻按空格会从哪里浮上来
+function surfaceSpot() {   // 此刻按空格会从哪里回到现实
   const H = planeY(P.epl) + P.h;
-  if (P.h < 0.05 && platWet(P.epl, P.x, P.z)) return { pl: P.epl, x: P.x, z: P.z, here: true };
-  for (const sf of SURF) if (sf.pl !== undefined && Math.abs((surfH(sf, P.x, P.z) ?? -99) - H) < 0.15 && platWet(sf.pl, P.x, P.z))
-    return { pl: sf.pl, x: P.x, z: P.z, here: true };
-  return { pl: P.epl, x: P.ex, z: P.ez, here: false };
+  if (P.h < 0.05 && platWet(P.epl, P.x, P.z)) return { pl: P.epl, x: P.x, z: P.z, H: PLAT[P.epl].y, here: true };
+  for (const rs of REAL_SURF) {
+    const h = surfH(rs, P.x, P.z); if (h === null || Math.abs(h - H) > 0.2) continue;
+    if (rs.stair || (rs.ladder && S.lowered)) return { pl: -1, x: P.x, z: P.z, H: h, here: true, join: true };   // 倒影里的梯子接上了现实里的梯子
+    if (rs.pl !== undefined && rs.pl > 0 && platWet(rs.pl, P.x, P.z)) return { pl: rs.pl, x: P.x, z: P.z, H: rs.h, here: true };
+  }
+  return { pl: P.epl, x: P.ex, z: P.ez, H: PLAT[P.epl].y, here: false };
 }
 // 通往别处的路（真实高度），提示用
 const line = (a, b, f) => { const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.2), o = [];
@@ -768,6 +805,8 @@ const PATHS = [
   { pl: 1, pts: UPPER },
   { pl: 2, pts: [...line([-4.6, -10.6], [-5.5, -9.8], flat(WIRE_H)), ...line([-5.5, -9.8], [-5.5, SS.z0], ramp(WIRE_H, ROOF_H))] },
   { pl: 0, start: 0, pts: [...LOWER, ...UPPER] },
+  { pl: 2, pts: [...line([-4.6, -10.6], [-5.5, -9.8], flat(WIRE_H)), ...line([-5.5, -9.8], [-5.5, SS_REAL_Z], ramp(WIRE_H, SS_REAL_H))] },
+  { pl: 3, pts: [[-9, ROOF_H, -11.5]] },
 ];
 function openPath() {
   if (!canEnter()) return -1;
@@ -795,7 +834,7 @@ function tryEnter() {
     P.mode = 'sinking'; P.t = 0; sPlop();
     P.E0 = S.eye.slice(); P.ex = P.x; P.ez = P.z; P.epl = P.pl;   // 世界定格在此刻的视角
     for (let i = 0; i < 3; i++) addRing(P.x, P.z, 0.2, 5, 1.8, 0.9, i * 0.18, true);
-  } else if (platWet(P.pl, P.x, P.z)) {     // 雨太大，水面是碎的，只溅起一脚水
+  } else if (P.pl >= 0 && platWet(P.pl, P.x, P.z)) {     // 雨太大，水面是碎的，只溅起一脚水
     sSplash();
     for (let i = 0; i < 6; i++) addRing(P.x + (Math.random() - 0.5), P.z + (Math.random() - 0.5) * 0.6, 0.1, 0.8, 0.5, 0.8);
   }
@@ -817,7 +856,7 @@ function touchWater() {
   if (P.mode === 'inside') {
     addRing(P.x, P.z, 0.2, 6, 2, 1, 0, true); bloom(P.x, P.z, 24, true); S.touch = 1; sDrip(); return;
   }
-  if (P.mode !== 'real' || !platWet(P.pl, P.x, P.z)) return;
+  if (P.mode !== 'real' || P.pl < 0 || !platWet(P.pl, P.x, P.z)) return;
   // 涟漪沿着相连的水传开
   addRing(P.x, P.z, 0.2, 6, 2, 1, 0, true);
   const group = P.pl === 0 ? connectedPuddles(P.x, P.z) : [];
@@ -850,7 +889,10 @@ function update(rdt) {
     const sheltered = P.x > -22 && P.x < -16 && P.z < -6.4;
     const spd = P.mode === 'real' && S.rain > 0.65 && !sheltered ? 2.8 : 4.2;
     const nx = P.x + mx * spd * rdt, nz = P.z + mz * spd * rdt;
-    if (P.mode === 'real') { const r = PLAT[P.pl].rect; P.x = clamp(nx, r[0] + 0.2, r[2] - 0.2); P.z = clamp(nz, r[1] + 0.2, r[3] - 0.2); }
+    if (P.mode === 'real') {
+      let b = walkReal(nx, P.z, P.y); if (b) { P.x = nx; P.y = b.h; P.pl = b.pl; }
+      b = walkReal(P.x, nz, P.y); if (b) { P.z = nz; P.y = b.h; P.pl = b.pl; }
+    }
     else {   // 只能走在走进来那一刻看得见的地方
       let h = walkH(nx, P.z, P.h); if (h !== null) { P.x = nx; P.h = h; }
       h = walkH(P.x, nz, P.h); if (h !== null) { P.z = nz; P.h = h; }
@@ -871,13 +913,20 @@ function update(rdt) {
       break;
     case 'unflipping': P.t += rdt; S.theta = Math.PI * (1 - ease(Math.min(1, P.t / 1.4)));
       if (!P.back && S.theta < Math.PI / 2) {   // 翻到一半时，从脚下有水的地方浮上来；脚下没水，就回到走进来的地方
-        P.back = true; const f = P.surf; P.pl = f.pl; P.x = f.x; P.z = f.z; P.h = 0; S.tx = P.x; S.tz = P.z; S.ty = 0; S.cb = PLAT[P.pl].y;
+        P.back = true; const f = P.surf; P.pl = f.pl; P.x = f.x; P.z = f.z; P.y = f.H; P.h = 0; S.tx = P.x; S.tz = P.z; S.ty = 0; S.cb = P.y;
         if (f.here && (f.pl !== P.epl)) setTimeout(sChime, 300); }
       if (P.t >= 1.4) { P.mode = 'rising'; P.t = 0; S.theta = 0; } break;
     case 'rising': P.t += rdt; P.d = Math.max(0, 1.9 - P.t * 3.8); if (P.d <= 0) { P.mode = 'real'; P.d = 0; P.E0 = null; } break;
     case 'end': P.t += rdt; if (P.t > 1.5) endEl.style.opacity = 1; break;
   }
 
+  // 从阳台上踩一下，收起来的消防梯就滑下去，从此一直放着
+  if (P.mode === 'real' && P.pl === 1 && !S.lowered && Math.hypot(P.x - FE.x1, P.z - (FE.z0 + FE.z1) / 2) < 1.0) {
+    S.lowered = true; noiseBurst(400, 0.9, 0.3); tone('sine', 220, 90, 0.9, 0.12); setTimeout(() => noiseBurst(300, 0.4, 0.3), 700); }
+  // 矮楼屋顶的楼梯间：走进去就回到街上
+  if (P.mode === 'real' && P.pl === 2 && Math.hypot(P.x - DOOR[0], P.z - DOOR[1]) < 0.45) {
+    P.x = DOOR[0]; P.z = -7.9; P.y = 0; P.pl = 0; S.tx = P.x; S.tz = P.z; S.cb = 0; S.doorFlash = 1; tone('sine', 500, 300, 0.4, 0.06); }
+  S.doorFlash = Math.max(0, (S.doorFlash || 0) - rdt * 1.5);
   // 镜头：可以绕着角色转、俯仰；走进水坑时绕着水面翻转
   if (P.mode === 'real' || P.mode === 'inside') {
     S.yaw += ((keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0)) * 1.6 * rdt;
@@ -886,17 +935,17 @@ function update(rdt) {
   const k = Math.min(1, rdt * 3);
   S.tx += (P.x - S.tx) * k; S.tz += (P.z - S.tz) * k; S.ty += (P.h - S.ty) * k;
   const inMode = P.mode === 'flipping' || P.mode === 'inside' || P.mode === 'end' || (P.mode === 'unflipping' && !P.back);
-  S.cpl = inMode ? P.epl : P.pl;
-  S.cb += ((inMode ? planeY(P.epl) : PLAT[P.pl].y) - S.cb) * k;
+  S.cpl = inMode ? P.epl : Math.max(0, P.pl);
+  S.cb += ((inMode ? planeY(P.epl) : P.y) - S.cb) * k;
   const th = S.theta, s = Math.sin(th), c = Math.cos(th), sy = Math.sin(S.yaw), cy = Math.cos(S.yaw);
   const ca = CAM_R * Math.cos(S.pitch), cb = CAM_R * Math.sin(S.pitch);
   const tgt = [S.tx, S.cb + (1 + S.ty) * c, S.tz];
   S.eye = [tgt[0] + ca * sy - cb * s * cy, tgt[1] + cb * c, tgt[2] + ca * cy + cb * s * sy];
   S.view = m4.look(S.eye, tgt, [-s * cy, c, s * sy]);
   S.VP = m4.mul(m4.persp(38 * Math.PI / 180, W / H, 0.3, 240), S.view);
-  const flip = c >= 0 ? 1 : -1;
-  S.camR = [cy * flip, -sy * flip]; S.camF = [-sy, -cy];
-  flashEl.style.opacity = Math.max(0, 1 - Math.abs(th - Math.PI / 2) / 0.35) * 0.75;
+  if (c < 0) S.VP = m4.mul(m4.S(-1, 1, 1), S.VP);   // 翻过去以后左右不对调，只有天和地换了位置
+  S.camR = [cy, -sy]; S.camF = [-sy, -cy];
+  flashEl.style.opacity = Math.max(Math.max(0, 1 - Math.abs(th - Math.PI / 2) / 0.35) * 0.75, S.doorFlash || 0);
 
   // 弱提示：路刚好完整地映在水里时，响一声风铃，路亮一下，小猫叫一声
   if (P.mode === 'real' && S.frame % 4 === 0) {
@@ -926,13 +975,20 @@ function updateCat(dt) {
   const pan = clamp((CAT.x - P.x) / 20, -1, 1) * (S.eye && S.eye[1] < S.cb ? -1 : 1);
   const d = Math.hypot(P.x - CAT.x, P.z - CAT.z);
   if (CAT.state === 'sit') {
-    // 在倒影里走到它身边，它就跑去下一个地方
+    // 它会跑到你此刻能从水里看见的屋顶边上，探头看你
+    S.perchT -= dt;
+    if (P.mode === 'real' && P.pl >= 0 && !CAT.coming && S.perchT <= 0) {
+      S.perchT = 0.6;
+      let best = null;
+      for (const [px, pz] of PERCH) if (seenFrom(S.eye, P.pl, px, ROOF_H + 0.4, pz)) { const dd = Math.hypot(px - CAT.x, pz - CAT.z); if (!best || dd < best.d) best = { px, pz, d: dd }; }
+      if (best && best.d > 0.3) { CAT.tgt = { x: best.px, z: best.pz, h: ROOF_H }; CAT.state = 'run'; if (best.d > 2) setTimeout(() => sMeow(pan), 400); }
+    }
     CAT.meow -= dt;
     if (CAT.meow <= 0) { CAT.meow = 9 + Math.random() * 5; if (d > 8 && P.mode !== 'end') sMeow(pan); }
     const want = Math.atan2(P.x - CAT.x, P.z - CAT.z);
     CAT.face += Math.atan2(Math.sin(want - CAT.face), Math.cos(want - CAT.face)) * Math.min(1, dt * 2);
   } else {
-    const tp = CAT.coming ? { x: P.x, z: P.z, h: CAT.h } : CAT_WP[CAT.wp], dx = tp.x - CAT.x, dz = tp.z - CAT.z, dh = tp.h - CAT.h, dd = Math.hypot(dx, dz, dh), st = 7 * dt;
+    const tp = CAT.coming ? { x: P.x, z: P.z, h: CAT.h } : (CAT.tgt || CAT_WP[CAT.wp]), dx = tp.x - CAT.x, dz = tp.z - CAT.z, dh = tp.h - CAT.h, dd = Math.hypot(dx, dz, dh), st = 7 * dt;
     if (dd <= (CAT.coming ? 0.6 : st)) { if (!CAT.coming) Object.assign(CAT, { x: tp.x, z: tp.z, h: tp.h }); CAT.state = 'sit'; }
     else { CAT.x += dx / dd * st; CAT.z += dz / dd * st; CAT.h += dh / dd * st; CAT.face = Math.atan2(dx, dz); }
   }
@@ -1030,10 +1086,13 @@ function render() {
   const cone = on => { gl.uniform1f(PM.u.uCone, on && coneOn ? 1 : 0); gl.uniform3fv(PM.u.uEye0, P.E0 || [0, 10, 0]); };
   cone(false);
   drawMesh(REAL.mesh, IDENT, wobReal, shatReal, 0, FOG_REAL);
+  drawMesh(S.lowered ? LADDER_PARTS.lowered : LADDER_PARTS.stowed, IDENT, wobReal, shatReal, 0, FOG_REAL);
   if (!S.kicked) drawMesh(LEAVES, IDENT, wobReal, shatReal, 0, FOG_REAL);
   if (above) drawMesh(GROUND, IDENT, 0, 0, 0, FOG_REAL);
   cone(true);
+  gl.uniform1f(PM.u.uGhost, coneOn && !above ? 1 : 0);
   drawMesh(REF.mesh, MIRROR, wobRef, shatRef, 1, FOG_REF);
+  gl.uniform1f(PM.u.uGhost, 0);
   if (!S.kicked) drawMesh(LEAVES, MIRROR, wobRef, shatRef, 1, FOG_REF);
   if (!above) drawMesh(GROUND, MIRROR, 0, 0, 1, FOG_REF);
 
@@ -1042,7 +1101,7 @@ function render() {
   cone(false);
   if (insideBody) drawAvatar(AV_IN, P.x, -P.h, P.z, P.face, -1, P.walk, 0, 1, FOG_REF);
   else {
-    drawAvatar(AV_REAL, P.x, PLAT[P.pl].y - P.d, P.z, P.face, 1, P.walk, 0, 0, FOG_REAL);
+    drawAvatar(AV_REAL, P.x, P.y - P.d, P.z, P.face, 1, P.walk, 0, 0, FOG_REAL);
     if (P.d === 0 && P.pl === 0) drawAvatar(AV_REAL, P.x, 0, P.z, P.face, -1, P.walk, wobRef, 0, FOG_REF);   // 水里的你的倒影
   }
   cone(true);
@@ -1069,9 +1128,10 @@ function render() {
   if (insideBody) addGlow(P.x, -1 - P.h, P.z, 1.8, [0.35, 0.42, 0.9]);
   if (P.mode === 'real' && !S.kicked && Math.hypot(P.x - LEAF_X, P.z - LEAF_Z) < 1.8) addGlow(LEAF_X, 0.3, LEAF_Z, 0.8, mulc([1, 0.8, 0.5], 0.25 + 0.15 * Math.sin(S.time * 4)));
   if (canEnter()) { const w = S.open, pu = 0.15 * Math.sin(S.time * 4);
-    addGlow(P.x, PLAT[P.pl].y + 0.05, P.z, (w ? 1.3 : 0.9) + pu, mulc(w ? [1, 0.85, 0.55] : [0.8, 0.9, 1], (w ? 0.6 : 0.35) + pu)); }
+    addGlow(P.x, P.y + 0.05, P.z, (w ? 1.3 : 0.9) + pu, mulc(w ? [1, 0.85, 0.55] : [0.8, 0.9, 1], (w ? 0.6 : 0.35) + pu)); }
   if (S.hl > 0 && S.openPath >= 0 && PATHS[S.openPath].pl === 0) { const a = Math.min(1, S.hl) * 0.7;
     PATHS[S.openPath].pts.forEach((q, i) => { if (i % 3 === 0) addGlow(q[0], -q[1], q[2], 0.7, mulc([0.85, 0.9, 1], a)); }); }
+  if (coneOn && !above && P.epl === 0) addGlow(P.ex, -0.05, P.ez, 1.4 + 0.2 * Math.sin(S.time * 3), [0.5, 0.7, 1]);   // 走进来的地方
   if (P.mode === 'inside' && P.epl === 0) { const f = surfaceSpot(); if (f.here && f.pl !== 0) addGlow(P.x, -planeY(0) - P.h, P.z, 1.2 + 0.15 * Math.sin(S.time * 4), [0.9, 0.8, 0.55]); }
   gl.useProgram(PG.p); gl.uniformMatrix4fv(PG.u.uVP, false, S.VP); gl.uniform3fv(PG.u.uCam, S.eye);
   gl.bindBuffer(gl.ARRAY_BUFFER, GLOWVAO.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, GLOWBUF.subarray(0, gn * 48));
@@ -1103,7 +1163,7 @@ function render() {
 }
 
 function setPlane(pl) {
-  gl.useProgram(PM.p);
+  gl.useProgram(PM.p); gl.uniform1f(PM.u.uGhost, 0);
   const r = pl === 0 ? [-1e4, -1e4, 1e4, 1e4] : PLAT[pl].rect;
   gl.uniform1f(PM.u.uPlaneY, planeY(pl)); gl.uniform1f(PM.u.uChan, pl === 0 ? 0 : 1); gl.uniform4f(PM.u.uRect, r[0], r[1], r[2], r[3]);
   gl.uniform1f(PM.u.uClipY, pl === 0 ? 1e9 : planeY(pl) + 0.01);
@@ -1149,11 +1209,11 @@ function drawHighPuddle(k, wob) {
   meshCommon(); setPlane(k); gl.uniform1f(PM.u.uCone, 0);
   drawMesh(REF.mesh, M, wob, 0, 1, FOG_REF);
   if (P.mode === 'real' && P.pl === k && P.d === 0) drawAvatar(AV_REAL, P.x, Y, P.z, P.face, -1, P.walk, wob, 0, FOG_REF);
-  if (CAT.h > Y) drawMesh(CAT_MESH, m4.mul(m4.mul(m4.T(CAT.x, 2 * Y, CAT.z), MIRROR), m4.mul(m4.RY(CAT.face), m4.T(0, CAT.h, 0))), wob * 0.3, 0, 1, FOG_REF);
+  if (CAT.h + 0.5 > Y) drawMesh(CAT_MESH, m4.mul(m4.mul(m4.T(CAT.x, 2 * Y, CAT.z), MIRROR), m4.mul(m4.RY(CAT.face), m4.T(0, CAT.h, 0))), wob * 0.3, 0, 1, FOG_REF);
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
   gn = 0;
   for (const g of REF.glows) if (g.y > Y) addGlow(g.x, 2 * Y - g.y, g.z, g.s, g.c);
-  if (CAT.h > Y) addGlow(CAT.x, 2 * Y - CAT.h - 0.4, CAT.z, 1.6, [0.9, 0.75, 0.4]);
+  if (CAT.h + 0.5 > Y) addGlow(CAT.x, 2 * Y - CAT.h - 0.4, CAT.z, 1.6, [0.9, 0.75, 0.4]);
   if (S.hl > 0 && S.openPath >= 0 && PATHS[S.openPath].pl === k) { const a = Math.min(1, S.hl) * 0.7;
     PATHS[S.openPath].pts.forEach((q, i) => { if (i % 3 === 0) addGlow(q[0], 2 * Y - q[1], q[2], 0.7, mulc([0.85, 0.9, 1], a)); }); }
   flushGlows();
@@ -1169,7 +1229,7 @@ function renderHigh() {
   drawSky(0.35);
   gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
   meshCommon(); setPlane(k); gl.uniform1f(PM.u.uCone, P.E0 ? 1 : 0);
-  drawMesh(REF.mesh, M, wob, 0, 1, FOG_REF);
+  gl.uniform1f(PM.u.uGhost, 1); drawMesh(REF.mesh, M, wob, 0, 1, FOG_REF); gl.uniform1f(PM.u.uGhost, 0);
   drawMesh(CAT_MESH, m4.mul(m4.mul(m4.T(CAT.x, 2 * Y, CAT.z), MIRROR), m4.mul(m4.RY(CAT.face), m4.T(0, CAT.h, 0))), wob * 0.3, 0, 1, FOG_REF);
   gl.uniform1f(PM.u.uCone, 0);
   drawAvatar(AV_IN, P.x, Y - P.h, P.z, P.face, -1, P.walk, 0, 1, FOG_REF);
@@ -1179,6 +1239,7 @@ function renderHigh() {
   if (seen(CAT.x, CAT.h + 0.4 - Y, CAT.z)) addGlow(CAT.x, 2 * Y - CAT.h - 0.4, CAT.z, 1.6, [0.9, 0.75, 0.4]);
   if (P.mode === 'end') addGlow(CAT.x, 2 * Y - CAT.h - 0.6, CAT.z, 2 + P.t * 3, mulc([1, 0.9, 0.7], Math.min(0.8, P.t * 0.4)));
   addGlow(P.x, Y - P.h - 1, P.z, 1.8, [0.35, 0.42, 0.9]);
+  addGlow(P.ex, Y - 0.05, P.ez, 1.4 + 0.2 * Math.sin(S.time * 3), [0.5, 0.7, 1]);   // 走进来的地方
   if (P.mode === 'inside') { const f = surfaceSpot(); if (f.here && f.pl !== k) addGlow(P.x, Y - P.h, P.z, 1.2 + 0.15 * Math.sin(S.time * 4), [0.9, 0.8, 0.55]); }
   flushGlows();
   gl.disable(gl.BLEND); gl.depthMask(true); gl.bindVertexArray(null);
@@ -1210,14 +1271,14 @@ document.getElementById('start').addEventListener('click', () => { begin(); if (
 let drag = null;
 const camFree = () => P.mode === 'real' || P.mode === 'inside';
 const look = (dx, dy) => { if (!camFree()) return;
-  S.yaw -= dx * 0.006 * (Math.cos(S.theta) >= 0 ? 1 : -1); S.pitch = clamp(S.pitch + dy * 0.005, PITCH_MIN, PITCH_MAX); };
+  S.yaw -= dx * 0.006; S.pitch = clamp(S.pitch + dy * 0.005, PITCH_MIN, PITCH_MAX); };
 cv.addEventListener('pointerdown', e => { begin(); drag = [e.clientX, e.clientY]; if (cv.requestPointerLock && document.pointerLockElement !== cv) { try { cv.requestPointerLock(); } catch (err) {} } });
 document.addEventListener('mousemove', e => { if (document.pointerLockElement === cv) look(e.movementX, e.movementY); });   // 点一下画面后，鼠标一动镜头就跟着转
 window.addEventListener('pointermove', e => {
   if (!drag || document.pointerLockElement === cv) return;
   const dx = e.clientX - drag[0], dy = e.clientY - drag[1]; drag = [e.clientX, e.clientY];
   if (!camFree()) return;
-  S.yaw -= dx * 0.008 * (Math.cos(S.theta) >= 0 ? 1 : -1);
+  S.yaw -= dx * 0.008;
   S.pitch = clamp(S.pitch + dy * 0.006, PITCH_MIN, PITCH_MAX);
 });
 window.addEventListener('pointerup', () => { drag = null; });
@@ -1234,7 +1295,7 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // 供调试和测试使用
-window.__game = { S, P, CAT, get puddles() { return puddles; }, update, render, reset, begin, tryEnter, exitInside, touchWater, interact, keys, fieldAt, fieldG, seen, walkH, SURF, CAT_WP, PATHS, openPath, seenFrom, surfaceSpot, PLAT, platWet, planeY };
+window.__game = { S, P, CAT, get puddles() { return puddles; }, update, render, reset, begin, tryEnter, exitInside, touchWater, interact, keys, fieldAt, fieldG, seen, walkH, SURF, CAT_WP, PATHS, openPath, seenFrom, surfaceSpot, PLAT, platWet, planeY, walkReal, REAL_SURF };
 </script>
 </body>
 </html>
