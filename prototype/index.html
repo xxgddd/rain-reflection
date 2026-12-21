@@ -985,7 +985,7 @@ function update(rdt) {
   const hz = ca * c + cb * s;
   S.eye = [tgt[0] + sy * hz, tgt[1] + cb * c - ca * s, tgt[2] + cy * hz];
   S.view = m4.look(S.eye, tgt, [sy * s, c, cy * s]);
-  S.VP = m4.mul(m4.persp(38 * Math.PI / 180, W / H, c < 0 ? Math.max(0.3, CAM_R - 9) : 0.3, 240), S.view);   // 翻过去以后，挡在镜头前的楼被剖开
+  S.VP = m4.mul(m4.persp(38 * Math.PI / 180, W / H, c < 0 ? Math.max(0.3, CAM_R - 3.5) : 0.3, 240), S.view);   // 翻过去以后，挡在镜头前的楼被剖开
   { const v = S.view, rl = Math.hypot(v[0], v[8]) || 1, ul = Math.hypot(v[1], v[9]) || 1;
     S.camR = [v[0] / rl, v[8] / rl]; S.camF = [v[1] / ul, v[9] / ul]; }
   flashEl.style.opacity = Math.max(Math.max(0, 1 - Math.abs(th - Math.PI / 2) / 0.35) * 0.75, S.doorFlash || 0);
